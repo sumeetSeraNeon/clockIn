@@ -39,6 +39,7 @@ import type {
   ProjectImportRow,
   TaskImportRow,
   TicketImportRow,
+  TimeImportRow,
 } from '@/types/api';
 
 type ImportModalProps = {
@@ -55,7 +56,8 @@ type PreviewRow =
   | ProjectImportRow
   | TaskImportRow
   | TicketImportRow
-  | LeaveImportRow;
+  | LeaveImportRow
+  | TimeImportRow;
 
 type DraftRow = ParsedImportRow & {
   excluded?: boolean;
@@ -71,6 +73,7 @@ const KIND_LABEL: Record<ImportKind, string> = {
   tasks: 'Tasks',
   tickets: 'Tickets',
   leave: 'Leave',
+  time: 'Timesheet',
 };
 
 const ENDPOINT: Record<ImportKind, string> = {
@@ -79,9 +82,11 @@ const ENDPOINT: Record<ImportKind, string> = {
   tasks: '/imports/tasks',
   tickets: '/imports/tickets',
   leave: '/imports/leave',
+  time: '/imports/time',
 };
 
 const LEAVE_PREVIEW_PAGE_SIZE = 15;
+const TIME_PREVIEW_PAGE_SIZE = 25;
 
 function statusTone(status: ImportRowStatus): string {
   switch (status) {
@@ -181,23 +186,38 @@ function statusAccent(status: ImportRowStatus): string {
   }
 }
 
+type TimeStatusFilter = 'all' | 'create' | 'error' | 'removed';
+
 function SummaryChip({
   label,
   count,
   tone,
+  active,
+  onClick,
 }: {
   label: string;
   count: number;
   tone: string;
+  active?: boolean;
+  onClick?: () => void;
 }) {
+  if (count <= 0 && !onClick) return null;
   if (count <= 0) return null;
+  const className = cn(
+    'inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs font-medium',
+    tone,
+    onClick && 'cursor-pointer hover:opacity-90',
+    active && 'ring-2 ring-coral/40',
+  );
+  if (onClick) {
+    return (
+      <button type="button" className={className} onClick={onClick}>
+        <span className="tabular-nums">{count}</span> {label}
+      </button>
+    );
+  }
   return (
-    <span
-      className={cn(
-        'inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs font-medium',
-        tone,
-      )}
-    >
+    <span className={className}>
       <span className="tabular-nums">{count}</span> {label}
     </span>
   );
@@ -236,6 +256,9 @@ export function ImportModal({
     () => new Set(),
   );
   const [leavePreviewPage, setLeavePreviewPage] = useState(1);
+  const [timeStatusFilter, setTimeStatusFilter] =
+    useState<TimeStatusFilter>('all');
+  const [previewFailed, setPreviewFailed] = useState(false);
 
   const reset = useCallback(() => {
     if (previewTimer.current) clearTimeout(previewTimer.current);
@@ -248,10 +271,12 @@ export function ImportModal({
     setCanCreateProject(false);
     setParseError(null);
     setPreviewLoading(false);
+    setPreviewFailed(false);
     setConfirmOpen(false);
     setCommitting(false);
     setResult(null);
     setFileName(null);
+    setTimeStatusFilter('all');
     setExpandedTicketKeys(new Set());
     setLeavePreviewPage(1);
     if (fileRef.current) fileRef.current.value = '';
@@ -324,6 +349,25 @@ export function ImportModal({
           excluded: Boolean(r.excluded),
         }));
       }
+      if (kind === 'time') {
+        return rows.map((r) => ({
+          rowKey: r.rowKey,
+          name: r.memberName ?? '',
+          email: r.memberEmail ?? '',
+          clientName: r.clientName ?? '',
+          projectName: r.projectName ?? '',
+          taskName: r.taskName ?? '',
+          description: r.description ?? '',
+          startDate: r.startDate ?? '',
+          endDate: r.endDate ?? '',
+          startTime: r.startTime ?? '',
+          endTime: r.endTime ?? '',
+          durationH: r.durationH ?? '',
+          durationDecimal: r.durationDecimal ?? '',
+          approvalStatus: r.approvalStatus ?? '',
+          excluded: Boolean(r.excluded),
+        }));
+      }
       return rows.map((r) => ({
         rowKey: r.rowKey,
         taskName: r.taskName ?? '',
@@ -365,6 +409,7 @@ export function ImportModal({
             { method: 'POST', body },
           );
           if (seq !== previewSeq.current) return;
+          setPreviewFailed(false);
           setPreviewRows(res.rows);
           setSummary(res.summary);
           setClients(res.lookups.clients ?? []);
@@ -373,6 +418,9 @@ export function ImportModal({
           setCanCreateProject(Boolean(res.canCreateProject));
         } catch (err) {
           if (seq !== previewSeq.current) return;
+          setPreviewFailed(true);
+          setPreviewRows([]);
+          setSummary(emptySummary());
           toast.error(getErrorMessage(err, 'Could not validate import'));
         } finally {
           if (seq === previewSeq.current) setPreviewLoading(false);
@@ -435,7 +483,11 @@ export function ImportModal({
   }, [previewRows]);
 
   const writableCount = summary.create + (summary.update ?? 0);
-  const canCommit = writableCount > 0 && !previewLoading && !committing;
+  const canCommit =
+    writableCount > 0 &&
+    !previewLoading &&
+    !committing &&
+    (kind !== 'time' || (!previewFailed && summary.error === 0));
 
   async function handleCommit() {
     if (kind === 'leave' && !yearMonth) {
@@ -475,9 +527,9 @@ export function ImportModal({
   const hasPreview = drafts.length > 0 || Boolean(result);
   const modalSize = !hasPreview
     ? 'md'
-    : kind === 'tickets'
+    : kind === 'tickets' || (kind === 'time' && hasPreview)
       ? 'full'
-      : kind === 'leave'
+      : kind === 'leave' || kind === 'time'
         ? '2xl'
         : kind === 'clients'
           ? 'lg'
@@ -495,12 +547,52 @@ export function ImportModal({
     return drafts.slice(start, start + LEAVE_PREVIEW_PAGE_SIZE);
   }, [kind, drafts, leavePreviewPage]);
 
+  const timeFilteredDrafts = useMemo(() => {
+    if (kind !== 'time') return drafts;
+    return drafts.filter((d) => {
+      if (timeStatusFilter === 'all') return true;
+      if (timeStatusFilter === 'removed') return Boolean(d.excluded);
+      if (d.excluded) return false;
+      const preview = previewByKey.get(d.rowKey) as TimeImportRow | undefined;
+      if (timeStatusFilter === 'error') {
+        if (!preview) return !previewLoading;
+        return preview.status === 'error';
+      }
+      if (timeStatusFilter === 'create') {
+        return preview?.status === 'create';
+      }
+      return true;
+    });
+  }, [kind, drafts, timeStatusFilter, previewByKey, previewLoading]);
+
+  const timePreviewTotalPages = Math.max(
+    1,
+    Math.ceil(timeFilteredDrafts.length / TIME_PREVIEW_PAGE_SIZE),
+  );
+  const timePreviewDrafts = useMemo(() => {
+    if (kind !== 'time') return drafts;
+    const start = (leavePreviewPage - 1) * TIME_PREVIEW_PAGE_SIZE;
+    return timeFilteredDrafts.slice(start, start + TIME_PREVIEW_PAGE_SIZE);
+  }, [kind, drafts, timeFilteredDrafts, leavePreviewPage]);
+
   useEffect(() => {
-    if (kind !== 'leave') return;
-    if (leavePreviewPage > leavePreviewTotalPages) {
-      setLeavePreviewPage(leavePreviewTotalPages);
+    if (kind !== 'leave' && kind !== 'time') return;
+    const totalPages =
+      kind === 'time' ? timePreviewTotalPages : leavePreviewTotalPages;
+    if (leavePreviewPage > totalPages) {
+      setLeavePreviewPage(totalPages);
     }
-  }, [kind, leavePreviewPage, leavePreviewTotalPages]);
+  }, [
+    kind,
+    leavePreviewPage,
+    leavePreviewTotalPages,
+    timePreviewTotalPages,
+  ]);
+
+  function applyTimeFilter(next: TimeStatusFilter) {
+    setTimeStatusFilter(next);
+    setLeavePreviewPage(1);
+  }
 
   function toggleTicketExpand(rowKey: string) {
     setExpandedTicketKeys((prev) => {
@@ -525,168 +617,335 @@ export function ImportModal({
               ? hasPreview
                 ? `Review Update rows for ${yearMonth ? formatDisplayYearMonth(yearMonth) : 'the selected month'}, fix errors, then confirm.`
                 : `Upload CSV or Excel (name, email, leave days) for ${yearMonth ? formatDisplayYearMonth(yearMonth) : 'the selected month'}.`
-              : 'Upload a CSV or Excel file, review the preview, then confirm. Only Create rows are written.'
+              : kind === 'time'
+                ? hasPreview
+                  ? 'Email must match an active Team member.'
+                  : 'Upload a Clockify detailed report or the timesheet template.'
+                : 'Upload a CSV or Excel file, review the preview, then confirm. Only Create rows are written.'
         }
         onClose={handleClose}
         size={modalSize}
-        footer={
-          <>
-            <Button
-              type="button"
-              variant="secondary"
-              onClick={handleClose}
-              disabled={committing}
-            >
-              {result ? 'Close' : 'Cancel'}
-            </Button>
-            {!result ? (
+        compactHeader={kind === 'time' && hasPreview}
+        className={
+          kind === 'time' && hasPreview
+            ? 'h-[92vh] max-h-[92vh] sm:rounded-xl'
+            : undefined
+        }
+        bodyClassName={
+          kind === 'time' && hasPreview
+            ? 'flex min-h-0 flex-1 flex-col overflow-hidden px-0 py-0'
+            : undefined
+        }
+        footerClassName={
+          kind === 'time' && hasPreview ? 'block px-3 py-2' : undefined
+        }
+        headerActions={
+          kind === 'time' && hasPreview ? (
+            <>
+              {fileName ? (
+                <span
+                  className="hidden max-w-[16rem] truncate text-[11px] text-slate lg:inline"
+                  title={fileName}
+                >
+                  {fileName}
+                </span>
+              ) : null}
               <Button
                 type="button"
-                disabled={!canCommit}
-                onClick={() => setConfirmOpen(true)}
+                variant="secondary"
+                size="sm"
+                disabled={committing}
+                onClick={() => fileRef.current?.click()}
               >
-                Import {writableCount > 0 ? `(${writableCount})` : ''}
+                Replace file
               </Button>
-            ) : null}
-          </>
+              <button
+                type="button"
+                className="text-xs font-medium text-slate underline-offset-2 hover:underline"
+                onClick={() => downloadImportTemplate(kind)}
+              >
+                Template
+              </button>
+            </>
+          ) : undefined
+        }
+        footer={
+          kind === 'time' && hasPreview && drafts.length > 0 && !result ? (
+            <Pagination
+              layout="bar"
+              className="mt-0"
+              page={leavePreviewPage}
+              totalPages={timePreviewTotalPages}
+              total={timeFilteredDrafts.length}
+              pageSize={TIME_PREVIEW_PAGE_SIZE}
+              onPageChange={setLeavePreviewPage}
+              endSlot={
+                <>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    onClick={handleClose}
+                    disabled={committing}
+                  >
+                    Cancel
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={!canCommit}
+                    onClick={() => setConfirmOpen(true)}
+                  >
+                    Import {writableCount > 0 ? `(${writableCount})` : ''}
+                  </Button>
+                </>
+              }
+            />
+          ) : (
+            <>
+              <Button
+                type="button"
+                variant="secondary"
+                onClick={handleClose}
+                disabled={committing}
+              >
+                {result ? 'Close' : 'Cancel'}
+              </Button>
+              {!result ? (
+                <Button
+                  type="button"
+                  disabled={!canCommit}
+                  onClick={() => setConfirmOpen(true)}
+                >
+                  Import {writableCount > 0 ? `(${writableCount})` : ''}
+                </Button>
+              ) : null}
+            </>
+          )
         }
       >
-        <div className="flex min-h-0 flex-col gap-3">
-          <div className="shrink-0 space-y-2">
-            <input
-              ref={fileRef}
-              type="file"
-              accept=".csv,.xlsx,.xls,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel"
-              className="sr-only"
-              onChange={(e) => {
-                void handleFile(e.target.files?.[0] ?? null);
-              }}
-            />
-            {kind === 'tickets' && hasPreview && fileName ? (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-paper px-3.5 py-2.5">
-                <p className="min-w-0 truncate text-sm text-navy">
-                  <span className="text-xs font-medium uppercase tracking-wide text-navy/45">
-                    File
-                  </span>{' '}
-                  <span className="font-medium">{fileName}</span>
-                </p>
-                <div className="flex shrink-0 items-center gap-3">
+        <div
+          className={cn(
+            'flex min-h-0 flex-col gap-3',
+            kind === 'time' && hasPreview && 'h-full min-h-0 flex-1 gap-0',
+          )}
+        >
+          <input
+            ref={fileRef}
+            type="file"
+            accept=".csv,.xlsx,.xls,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel"
+            className="sr-only"
+            onChange={(e) => {
+              void handleFile(e.target.files?.[0] ?? null);
+            }}
+          />
+          {!(kind === 'time' && hasPreview) ? (
+            <div className="shrink-0 space-y-2">
+              {kind === 'tickets' && hasPreview && fileName ? (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-paper px-3.5 py-2.5">
+                  <p className="min-w-0 truncate text-sm text-navy">
+                    <span className="text-xs font-medium uppercase tracking-wide text-navy/45">
+                      File
+                    </span>{' '}
+                    <span className="font-medium">{fileName}</span>
+                  </p>
+                  <div className="flex shrink-0 items-center gap-3">
+                    <button
+                      type="button"
+                      disabled={committing}
+                      onClick={() => fileRef.current?.click()}
+                      className="text-sm font-medium text-coral underline-offset-2 hover:underline"
+                    >
+                      Replace file
+                    </button>
+                    <button
+                      type="button"
+                      className="text-xs font-medium text-slate underline-offset-2 hover:underline"
+                      onClick={() => downloadImportTemplate(kind)}
+                    >
+                      Template
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <>
                   <button
                     type="button"
                     disabled={committing}
                     onClick={() => fileRef.current?.click()}
-                    className="text-sm font-medium text-coral underline-offset-2 hover:underline"
+                    className={cn(
+                      'flex w-full flex-col items-start gap-1 rounded-xl border border-dashed border-navy/20 bg-paper px-4 py-3.5 text-left transition',
+                      'hover:border-coral/45 hover:bg-coral-tint/40',
+                      'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-coral',
+                    )}
                   >
-                    Replace file
+                    <span className="text-sm font-semibold text-navy">
+                      {fileName ? 'Replace file' : 'Upload file to import'}
+                    </span>
+                    <span className="text-xs text-slate">
+                      {fileName
+                        ? fileName
+                        : 'CSV or Excel (.xlsx). Preview rows before you commit.'}
+                    </span>
                   </button>
-                  <button
-                    type="button"
-                    className="text-xs font-medium text-slate underline-offset-2 hover:underline"
-                    onClick={() => downloadImportTemplate(kind)}
-                  >
-                    Template
-                  </button>
-                </div>
-              </div>
-            ) : (
-              <>
-                <button
-                  type="button"
-                  disabled={committing}
-                  onClick={() => fileRef.current?.click()}
-                  className={cn(
-                    'flex w-full flex-col items-start gap-1 rounded-xl border border-dashed border-navy/20 bg-paper px-4 py-3.5 text-left transition',
-                    'hover:border-coral/45 hover:bg-coral-tint/40',
-                    'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-coral',
-                  )}
-                >
-                  <span className="text-sm font-semibold text-navy">
-                    {fileName ? 'Replace file' : 'Upload file to import'}
-                  </span>
-                  <span className="text-xs text-slate">
-                    {fileName
-                      ? fileName
-                      : 'CSV or Excel (.xlsx). Preview rows before you commit.'}
-                  </span>
-                </button>
-                <p className="text-xs text-slate">
-                  Need the column layout?{' '}
-                  <button
-                    type="button"
-                    className="font-medium text-coral underline-offset-2 hover:underline"
-                    onClick={() => downloadImportTemplate(kind)}
-                  >
-                    Download template
-                  </button>
-                </p>
-              </>
-            )}
-          </div>
+                  <p className="text-xs text-slate">
+                    Need the column layout?{' '}
+                    <button
+                      type="button"
+                      className="font-medium text-coral underline-offset-2 hover:underline"
+                      onClick={() => downloadImportTemplate(kind)}
+                    >
+                      Download template
+                    </button>
+                    {kind === 'time'
+                      ? ' — Clockify detailed report exports are also accepted.'
+                      : null}
+                  </p>
+                </>
+              )}
+            </div>
+          ) : null}
 
           {parseError ? (
-            <p className="shrink-0 text-sm font-medium text-danger">
+            <p
+              className={cn(
+                'shrink-0 text-sm font-medium text-danger',
+                kind === 'time' && hasPreview && 'px-3 py-2',
+              )}
+            >
               {parseError}
             </p>
           ) : null}
 
           {result ? (
-            <div className="shrink-0 border-b border-navy/15 pb-3 text-sm text-ink">
+            <div
+              className={cn(
+                'shrink-0 border-b border-navy/15 pb-3 text-sm text-ink',
+                kind === 'time' && hasPreview && 'px-3 pt-2',
+              )}
+            >
               <p className="font-medium">Import complete</p>
               <p className="mt-1 text-slate">{result.message}</p>
             </div>
           ) : null}
 
           {drafts.length > 0 && !result ? (
-            <>
-              <div className="flex shrink-0 flex-col gap-2">
-                <div className="flex flex-wrap items-center gap-2">
-                  <SummaryChip
-                    label="create"
-                    count={summary.create}
-                    tone="border-emerald-200 bg-emerald-50 text-emerald-800"
-                  />
-                  <SummaryChip
-                    label="update"
-                    count={summary.update}
-                    tone="border-sky-200 bg-sky-50 text-sky-800"
-                  />
-                  <SummaryChip
-                    label="skip"
-                    count={summary.skip}
-                    tone="border-slate-200 bg-slate-100 text-slate-700"
-                  />
-                  <SummaryChip
-                    label="error"
-                    count={summary.error}
-                    tone="border-red-200 bg-red-50 text-danger"
-                  />
-                  <SummaryChip
-                    label="removed"
-                    count={summary.excluded}
-                    tone="border-amber-200 bg-amber-50 text-amber-800"
-                  />
-                  {previewLoading ? (
-                    <span className="text-xs text-slate">Updating…</span>
-                  ) : null}
-                </div>
-                {kind === 'tickets' ? (
-                  <p className="text-xs text-slate">
-                    Review each row, fix anything marked Error, then import.
-                    Update means that Ticket ID already exists in ClockIn.
-                  </p>
-                ) : kind === 'leave' ? (
-                  <p className="text-xs text-slate">
-                    Rows match people by email (or unique name). Update writes
-                    leave days for{' '}
-                    {yearMonth
-                      ? formatDisplayYearMonth(yearMonth)
-                      : 'the selected month'}
-                    .
-                  </p>
-                ) : null}
+            <div
+              className={cn(
+                'flex min-h-0 flex-col gap-3',
+                kind === 'time' && 'min-h-0 flex-1 gap-0',
+              )}
+            >
+              <div
+                className={cn(
+                  'flex shrink-0 flex-col gap-2',
+                  kind === 'time' &&
+                    'gap-0 border-b border-navy/10 px-3 py-1.5',
+                )}
+              >
+                {kind === 'time' ? (
+                  <div className="flex flex-wrap items-center gap-2">
+                    {(
+                      [
+                        ['all', 'All'],
+                        ['create', 'Ready'],
+                        ['error', 'Errors'],
+                        ['removed', 'Removed'],
+                      ] as const
+                    ).map(([value, label]) => {
+                      const count =
+                        value === 'all'
+                          ? drafts.length
+                          : value === 'create'
+                            ? summary.create
+                            : value === 'error'
+                              ? summary.error
+                              : summary.excluded;
+                      return (
+                        <button
+                          key={value}
+                          type="button"
+                          className={cn(
+                            'rounded-md border px-2.5 py-1 text-sm font-medium transition',
+                            timeStatusFilter === value
+                              ? 'border-coral/50 bg-coral-tint text-navy'
+                              : 'border-navy/15 bg-card text-slate hover:border-navy/25',
+                          )}
+                          onClick={() => applyTimeFilter(value)}
+                        >
+                          {label}
+                          <span className="ml-1.5 tabular-nums text-navy/55">
+                            {count}
+                          </span>
+                        </button>
+                      );
+                    })}
+                    {summary.error > 0 ? (
+                      <span className="text-[11px] text-amber-900">
+                        Fix or remove errors before import
+                      </span>
+                    ) : null}
+                    {previewLoading ? (
+                      <span className="text-xs text-slate">Updating…</span>
+                    ) : null}
+                    {previewFailed ? (
+                      <span className="text-xs text-danger">
+                        Validation failed — re-upload or edit to retry
+                      </span>
+                    ) : null}
+                  </div>
+                ) : (
+                  <>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <SummaryChip
+                        label="create"
+                        count={summary.create}
+                        tone="border-emerald-200 bg-emerald-50 text-emerald-800"
+                      />
+                      <SummaryChip
+                        label="update"
+                        count={summary.update}
+                        tone="border-sky-200 bg-sky-50 text-sky-800"
+                      />
+                      <SummaryChip
+                        label="skip"
+                        count={summary.skip}
+                        tone="border-slate-200 bg-slate-100 text-slate-700"
+                      />
+                      <SummaryChip
+                        label="error"
+                        count={summary.error}
+                        tone="border-red-200 bg-red-50 text-danger"
+                      />
+                      <SummaryChip
+                        label="removed"
+                        count={summary.excluded}
+                        tone="border-amber-200 bg-amber-50 text-amber-800"
+                      />
+                      {previewLoading ? (
+                        <span className="text-xs text-slate">Updating…</span>
+                      ) : null}
+                    </div>
+                    {kind === 'tickets' ? (
+                      <p className="text-xs text-slate">
+                        Review each row, fix anything marked Error, then import.
+                        Update means that Ticket ID already exists in ClockIn.
+                      </p>
+                    ) : kind === 'leave' ? (
+                      <p className="text-xs text-slate">
+                        Rows match people by email (or unique name). Update
+                        writes leave days for{' '}
+                        {yearMonth
+                          ? formatDisplayYearMonth(yearMonth)
+                          : 'the selected month'}
+                        .
+                      </p>
+                    ) : null}
+                  </>
+                )}
               </div>
 
-              {summary.error > 0 ? (
+              {kind !== 'time' && summary.error > 0 ? (
                 <p className="shrink-0 rounded-lg border border-amber-200/80 bg-amber-50/90 px-3 py-2 text-sm text-amber-950">
                   {kind === 'leave' ? (
                     <>
@@ -712,10 +971,370 @@ export function ImportModal({
                 </p>
               ) : null}
 
+              {kind === 'time' ? (
+                <div className="relative min-h-0 flex-1 overflow-auto bg-card">
+                  {previewFailed ? (
+                    <p className="px-3 py-6 text-sm text-slate">
+                      Fix validation to see rows. Re-upload the file or edit a
+                      field after validation succeeds.
+                    </p>
+                  ) : (
+                    <table className="w-full min-w-[88rem] border-separate border-spacing-0 text-left text-[13px]">
+                      <thead>
+                        <tr>
+                          {(
+                            [
+                              ['Match', true],
+                              ['Name', false],
+                              ['Email', false],
+                              ['Client', false],
+                              ['Project', false],
+                              ['Task', false],
+                              ['Description', false],
+                              ['Start date', false],
+                              ['End date', false],
+                              ['Start time', false],
+                              ['End time', false],
+                              ['Duration (h)', false],
+                              ['Duration (decimal)', false],
+                              ['Approval', false],
+                              ['Actions', false],
+                            ] as const
+                          ).map(([label, sticky]) => (
+                            <th
+                              key={label}
+                              className={cn(
+                                'sticky top-0 z-30 border-b border-navy/15 bg-[#ececf0] px-1.5 py-1.5 text-[10px] font-semibold uppercase tracking-wide text-navy/70',
+                                sticky &&
+                                  'left-0 z-40 border-r border-navy/15 shadow-[3px_0_6px_-2px_rgba(15,23,42,0.12)]',
+                                label === 'Actions' && 'text-right',
+                                label === 'Description' && 'min-w-[11rem]',
+                              )}
+                            >
+                              {label}
+                            </th>
+                          ))}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {timePreviewDrafts.map((draft) => {
+                          const preview = previewByKey.get(draft.rowKey) as
+                            | TimeImportRow
+                            | undefined;
+                          const isRemoved = Boolean(draft.excluded);
+                          const isValidating =
+                            !preview && previewLoading && !previewFailed;
+                          const status: ImportRowStatus | null = isRemoved
+                            ? 'excluded'
+                            : preview
+                              ? preview.status
+                              : isValidating
+                                ? null
+                                : previewLoading
+                                  ? null
+                                  : 'error';
+                          const reason = preview?.reason
+                            ? preview.reason
+                            : !preview &&
+                                !previewLoading &&
+                                !previewFailed &&
+                                !isRemoved
+                              ? 'Row was not returned by validation'
+                              : undefined;
+                          const matchHint =
+                            preview?.status === 'create' &&
+                            preview.matchedMemberName
+                              ? `Matched: ${preview.matchedMemberName}`
+                              : null;
+                          const statusDetail = reason || matchHint;
+                          const entryStatusValue =
+                            (draft.approvalStatus ?? '')
+                              .trim()
+                              .toLowerCase() === 'approved'
+                              ? 'approved'
+                              : 'draft';
+                          /** Opaque hover only — translucent navy tint lets scroll content bleed through sticky Match. */
+                          const cellClass =
+                            'border-b border-navy/[0.08] bg-card px-1.5 py-1 align-middle group-hover:bg-[#f0f0f3]';
+                          const compactInput =
+                            '!rounded !border-navy/15 !px-2 !py-1 text-[13px] leading-tight';
+                          return (
+                            <tr
+                              key={draft.rowKey}
+                              className={cn(
+                                'group',
+                                isRemoved && 'opacity-50',
+                              )}
+                            >
+                              <td
+                                className={cn(
+                                  cellClass,
+                                  'sticky left-0 z-20 w-[12rem] min-w-[12rem] max-w-[12rem] overflow-hidden border-r border-navy/15 shadow-[3px_0_6px_-2px_rgba(15,23,42,0.12)] group-hover:bg-[#f0f0f3]',
+                                )}
+                              >
+                                {isValidating || status == null ? (
+                                  <div className="rounded-md bg-slate-100 px-2 py-1.5 text-[11px] font-medium text-slate">
+                                    Validating…
+                                  </div>
+                                ) : (
+                                  <div
+                                    className={cn(
+                                      'rounded-md border-l-[3px] px-2 py-1.5',
+                                      status === 'error' &&
+                                        'border-l-danger bg-red-50/90',
+                                      status === 'create' &&
+                                        'border-l-emerald-500 bg-emerald-50/90',
+                                      status === 'excluded' &&
+                                        'border-l-amber-500 bg-amber-50/90',
+                                      status === 'update' &&
+                                        'border-l-sky-500 bg-sky-50/90',
+                                      status === 'skip' &&
+                                        'border-l-slate-400 bg-slate-100/90',
+                                    )}
+                                    title={statusDetail ?? undefined}
+                                  >
+                                    <p
+                                      className={cn(
+                                        'text-[11px] font-semibold tracking-wide',
+                                        status === 'error' && 'text-danger',
+                                        status === 'create' &&
+                                          'text-emerald-800',
+                                        status === 'excluded' &&
+                                          'text-amber-900',
+                                        status === 'update' && 'text-sky-900',
+                                        status === 'skip' && 'text-slate-700',
+                                      )}
+                                    >
+                                      {status === 'error'
+                                        ? 'Needs fix'
+                                        : status === 'create'
+                                          ? 'Ready'
+                                          : statusLabel(status)}
+                                    </p>
+                                    {statusDetail ? (
+                                      <p
+                                        className={cn(
+                                          'mt-0.5 line-clamp-2 text-[11px] leading-snug',
+                                          status === 'error'
+                                            ? 'text-red-800/85'
+                                            : 'text-navy/60',
+                                        )}
+                                      >
+                                        {statusDetail}
+                                      </p>
+                                    ) : null}
+                                  </div>
+                                )}
+                              </td>
+                              <td className={cn(cellClass, 'min-w-[9rem]')}>
+                                <Input
+                                  className={cn(compactInput, 'min-w-[8rem]')}
+                                  value={draft.memberName ?? ''}
+                                  disabled={isRemoved}
+                                  placeholder="Name"
+                                  onChange={(e) =>
+                                    updateDraft(draft.rowKey, {
+                                      memberName: e.target.value,
+                                    })
+                                  }
+                                />
+                              </td>
+                              <td className={cn(cellClass, 'min-w-[12rem]')}>
+                                <Input
+                                  className={cn(compactInput, 'min-w-[11rem]')}
+                                  value={draft.memberEmail ?? ''}
+                                  disabled={isRemoved}
+                                  placeholder="Email"
+                                  onChange={(e) =>
+                                    updateDraft(draft.rowKey, {
+                                      memberEmail: e.target.value,
+                                    })
+                                  }
+                                />
+                              </td>
+                              <td className={cn(cellClass, 'min-w-[8rem]')}>
+                                <Input
+                                  className={cn(compactInput, 'min-w-[7rem]')}
+                                  value={draft.clientName ?? ''}
+                                  disabled={isRemoved}
+                                  placeholder="Client"
+                                  onChange={(e) =>
+                                    updateDraft(draft.rowKey, {
+                                      clientName: e.target.value,
+                                    })
+                                  }
+                                />
+                              </td>
+                              <td className={cn(cellClass, 'min-w-[8rem]')}>
+                                <Input
+                                  className={cn(compactInput, 'min-w-[7rem]')}
+                                  value={draft.projectName ?? ''}
+                                  disabled={isRemoved}
+                                  placeholder="Project"
+                                  onChange={(e) =>
+                                    updateDraft(draft.rowKey, {
+                                      projectName: e.target.value,
+                                    })
+                                  }
+                                />
+                              </td>
+                              <td className={cn(cellClass, 'min-w-[7rem]')}>
+                                <Input
+                                  className={cn(compactInput, 'min-w-[6rem]')}
+                                  value={draft.taskName ?? ''}
+                                  disabled={isRemoved}
+                                  placeholder="Task"
+                                  onChange={(e) =>
+                                    updateDraft(draft.rowKey, {
+                                      taskName: e.target.value,
+                                    })
+                                  }
+                                />
+                              </td>
+                              <td className={cn(cellClass, 'min-w-[12rem]')}>
+                                <Input
+                                  className={cn(compactInput, 'min-w-[11rem]')}
+                                  value={draft.description ?? ''}
+                                  disabled={isRemoved}
+                                  placeholder="Description"
+                                  onChange={(e) =>
+                                    updateDraft(draft.rowKey, {
+                                      description: e.target.value,
+                                    })
+                                  }
+                                />
+                              </td>
+                              <td className={cn(cellClass, 'min-w-[6.75rem]')}>
+                                <Input
+                                  className={cn(compactInput, 'min-w-[6rem]')}
+                                  value={draft.startDate ?? ''}
+                                  disabled={isRemoved}
+                                  placeholder="Start date"
+                                  onChange={(e) =>
+                                    updateDraft(draft.rowKey, {
+                                      startDate: e.target.value,
+                                    })
+                                  }
+                                />
+                              </td>
+                              <td className={cn(cellClass, 'min-w-[6.75rem]')}>
+                                <Input
+                                  className={cn(compactInput, 'min-w-[6rem]')}
+                                  value={draft.endDate ?? ''}
+                                  disabled={isRemoved}
+                                  placeholder="End date"
+                                  onChange={(e) =>
+                                    updateDraft(draft.rowKey, {
+                                      endDate: e.target.value,
+                                    })
+                                  }
+                                />
+                              </td>
+                              <td className={cn(cellClass, 'min-w-[5.75rem]')}>
+                                <Input
+                                  className={cn(compactInput, 'min-w-[5rem]')}
+                                  value={draft.startTime ?? ''}
+                                  disabled={isRemoved}
+                                  placeholder="Start"
+                                  onChange={(e) =>
+                                    updateDraft(draft.rowKey, {
+                                      startTime: e.target.value,
+                                    })
+                                  }
+                                />
+                              </td>
+                              <td className={cn(cellClass, 'min-w-[5.75rem]')}>
+                                <Input
+                                  className={cn(compactInput, 'min-w-[5rem]')}
+                                  value={draft.endTime ?? ''}
+                                  disabled={isRemoved}
+                                  placeholder="End"
+                                  onChange={(e) =>
+                                    updateDraft(draft.rowKey, {
+                                      endTime: e.target.value,
+                                    })
+                                  }
+                                />
+                              </td>
+                              <td className={cn(cellClass, 'min-w-[5.75rem]')}>
+                                <Input
+                                  className={cn(compactInput, 'min-w-[5rem]')}
+                                  value={draft.durationH ?? ''}
+                                  disabled={isRemoved}
+                                  placeholder="Duration"
+                                  onChange={(e) =>
+                                    updateDraft(draft.rowKey, {
+                                      durationH: e.target.value,
+                                    })
+                                  }
+                                />
+                              </td>
+                              <td className={cn(cellClass, 'min-w-[6rem]')}>
+                                <Input
+                                  className={cn(compactInput, 'min-w-[5rem]')}
+                                  value={draft.durationDecimal ?? ''}
+                                  disabled={isRemoved}
+                                  placeholder="Decimal"
+                                  onChange={(e) =>
+                                    updateDraft(draft.rowKey, {
+                                      durationDecimal: e.target.value,
+                                    })
+                                  }
+                                />
+                              </td>
+                              <td className={cn(cellClass, 'min-w-[6.5rem]')}>
+                                <select
+                                  className="w-full min-w-[5.5rem] rounded border border-navy/15 bg-card px-1.5 py-1 text-[13px] text-ink focus:border-coral focus:outline-none disabled:opacity-60"
+                                  value={entryStatusValue}
+                                  disabled={isRemoved}
+                                  onChange={(e) =>
+                                    updateDraft(draft.rowKey, {
+                                      approvalStatus: e.target.value,
+                                    })
+                                  }
+                                >
+                                  <option value="draft">draft</option>
+                                  <option value="approved">approved</option>
+                                </select>
+                              </td>
+                              <td
+                                className={cn(
+                                  cellClass,
+                                  'whitespace-nowrap text-right',
+                                )}
+                              >
+                                {isRemoved ? (
+                                  <Button
+                                    type="button"
+                                    variant="secondary"
+                                    size="sm"
+                                    onClick={() => restoreRow(draft.rowKey)}
+                                  >
+                                    Restore
+                                  </Button>
+                                ) : (
+                                  <Button
+                                    type="button"
+                                    variant="secondary"
+                                    size="sm"
+                                    onClick={() => removeRow(draft.rowKey)}
+                                  >
+                                    Remove
+                                  </Button>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  )}
+                </div>
+              ) : (
               <div
                 className={cn(
                   kind === 'tickets'
-                    ? 'import-scroll max-h-[min(55vh,32rem)] rounded-xl border border-navy/10 bg-paper/80'
+                    ? 'import-scroll max-h-[min(55vh,32rem)] overflow-auto rounded-xl border border-navy/10 bg-paper/80'
                     : 'overflow-x-auto',
                 )}
               >
@@ -1622,7 +2241,8 @@ export function ImportModal({
                 </table>
                 )}
               </div>
-            </>
+              )}
+            </div>
           ) : null}
         </div>
       </Modal>
@@ -1639,7 +2259,9 @@ export function ImportModal({
             ? `${summary.create} will be created, ${summary.update ?? 0} updated, ${summary.skip} skipped, ${summary.error} errored (errored rows are not imported).`
             : kind === 'leave'
               ? `${summary.update} will be updated for ${yearMonth ? formatDisplayYearMonth(yearMonth) : 'the selected month'}, ${summary.skip} skipped, ${summary.error} errored (errored rows are not imported).`
-              : `${summary.create} will be created, ${summary.skip} skipped, ${summary.error} errored (errored rows are not imported).`
+              : kind === 'time'
+                ? `${summary.create} will be created. Import is only allowed when there are no errors.`
+                : `${summary.create} will be created, ${summary.skip} skipped, ${summary.error} errored (errored rows are not imported).`
         }
         confirmLabel="Import"
         loading={committing}

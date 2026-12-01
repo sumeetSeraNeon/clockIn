@@ -42,6 +42,8 @@ export type MeOrganisation = {
   managersCanSeeMargin?: boolean;
   /** When true, timesheet shows Start timer; default is range add time */
   timersEnabled?: boolean;
+  /** When true, enforce 8h daily timesheet limit */
+  dailyHoursCapEnabled?: boolean;
 };
 
 /** Response shape of GET /api/me */
@@ -1271,6 +1273,37 @@ export type LeaveImportRow = {
   matchedMemberName?: string | null;
   currentLeaveDays?: number | null;
   parsedLeaveDays?: number | null;
+};
+
+export type TimeImportRow = {
+  rowKey: string;
+  name: string;
+  email: string;
+  clientName: string;
+  projectName: string;
+  taskName?: string;
+  description: string;
+  startDate: string;
+  endDate?: string;
+  startTime?: string;
+  endTime?: string;
+  durationH?: string;
+  durationDecimal?: string;
+  /** Clockify Approval status or draft/approved from preview editor */
+  approvalStatus?: string;
+  excluded?: boolean;
+  status: ImportRowStatus;
+  reason?: string;
+  matchedUserId?: string | null;
+  matchedMemberName?: string | null;
+  matchedClientId?: string | null;
+  matchedProjectId?: string | null;
+  matchedTaskId?: string | null;
+  parsedEntryDate?: string | null;
+  parsedDurationMinutes?: number | null;
+  parsedStartTimeIso?: string | null;
+  parsedEndTimeIso?: string | null;
+  parsedEntryStatus?: 'draft' | 'approved' | null;
 };
 
 export type TicketImportRow = {

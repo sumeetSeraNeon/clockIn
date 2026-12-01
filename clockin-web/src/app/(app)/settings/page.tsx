@@ -41,6 +41,7 @@ type OrganisationSettings = {
   currency: string;
   managersCanSeeMargin?: boolean;
   timersEnabled?: boolean;
+  dailyHoursCapEnabled?: boolean;
 };
 
 const MONTH_LABELS = [
@@ -125,6 +126,9 @@ export default function SettingsPage() {
   const [timersEnabled, setTimersEnabled] = useState(
     me?.organisation?.timersEnabled === true,
   );
+  const [dailyHoursCapEnabled, setDailyHoursCapEnabled] = useState(
+    me?.organisation?.dailyHoursCapEnabled === true,
+  );
   const [savingOrg, setSavingOrg] = useState(false);
 
   const [capacityMonth, setCapacityMonth] = useState(currentYearMonth);
@@ -143,6 +147,7 @@ export default function SettingsPage() {
     setCurrency(ensureCurrencyOption(me?.organisation?.currency));
     setManagersCanSeeMargin(me?.organisation?.managersCanSeeMargin === true);
     setTimersEnabled(me?.organisation?.timersEnabled === true);
+    setDailyHoursCapEnabled(me?.organisation?.dailyHoursCapEnabled === true);
     if (me?.user.id) {
       setNotifyPrefs(loadNotificationPrefs(me.user.id));
     }
@@ -153,6 +158,7 @@ export default function SettingsPage() {
     me?.organisation?.currency,
     me?.organisation?.managersCanSeeMargin,
     me?.organisation?.timersEnabled,
+    me?.organisation?.dailyHoursCapEnabled,
   ]);
 
   useEffect(() => {
@@ -276,13 +282,16 @@ export default function SettingsPage() {
           currency: currency.toUpperCase(),
           managersCanSeeMargin,
           timersEnabled,
+          dailyHoursCapEnabled,
         },
       });
       await refreshMe();
       toast.success(
         `Organisation saved · currency ${res.currency}${
           res.managersCanSeeMargin ? ' · managers can see margin' : ''
-        }${res.timersEnabled ? ' · timers on' : ''}`,
+        }${res.timersEnabled ? ' · timers on' : ''}${
+          res.dailyHoursCapEnabled ? ' · 8h daily cap on' : ''
+        }`,
       );
     } catch (err) {
       toast.error(getErrorMessage(err, 'Could not save organisation settings'));
@@ -627,6 +636,24 @@ export default function SettingsPage() {
                   <span className="mt-0.5 block text-xs text-slate">
                     Show Start timer on the timesheet. Off by default — people
                     add time with start and end instead.
+                  </span>
+                </span>
+              </label>
+              <label className="flex cursor-pointer items-start gap-3 text-sm text-ink sm:col-span-2">
+                <input
+                  type="checkbox"
+                  className="mt-0.5 h-4 w-4 accent-coral"
+                  checked={dailyHoursCapEnabled}
+                  disabled={savingOrg}
+                  onChange={(e) => setDailyHoursCapEnabled(e.target.checked)}
+                />
+                <span>
+                  <span className="font-medium">
+                    Enforce 8h daily timesheet limit
+                  </span>
+                  <span className="mt-0.5 block text-xs text-slate">
+                    When on, people cannot log more than 8 hours per day. Off by
+                    default.
                   </span>
                 </span>
               </label>

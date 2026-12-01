@@ -77,6 +77,7 @@ export class MeController {
         currency: true,
         managersCanSeeMargin: true,
         timersEnabled: true,
+        dailyHoursCapEnabled: true,
       },
     });
 
@@ -117,6 +118,7 @@ export class MeController {
             currency: organisation.currency,
             managersCanSeeMargin: organisation.managersCanSeeMargin,
             timersEnabled: organisation.timersEnabled,
+            dailyHoursCapEnabled: organisation.dailyHoursCapEnabled,
           }
         : null,
       roles: membership.roles,

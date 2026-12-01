@@ -130,6 +130,40 @@ export type LeaveImportRowResult = LeaveImportRowInput & {
   parsedLeaveDays?: number | null;
 };
 
+export type TimeImportRowInput = {
+  rowKey: string;
+  name: string;
+  email: string;
+  clientName: string;
+  projectName: string;
+  taskName?: string;
+  description: string;
+  startDate: string;
+  endDate?: string;
+  startTime?: string;
+  endTime?: string;
+  durationH?: string;
+  durationDecimal?: string;
+  /** Clockify Approval status or draft/approved from preview editor */
+  approvalStatus?: string;
+  excluded?: boolean;
+};
+
+export type TimeImportRowResult = TimeImportRowInput & {
+  status: ImportRowStatus;
+  reason?: string;
+  matchedUserId?: string | null;
+  matchedMemberName?: string | null;
+  matchedClientId?: string | null;
+  matchedProjectId?: string | null;
+  matchedTaskId?: string | null;
+  parsedEntryDate?: string | null;
+  parsedDurationMinutes?: number | null;
+  parsedStartTimeIso?: string | null;
+  parsedEndTimeIso?: string | null;
+  parsedEntryStatus?: 'draft' | 'approved' | null;
+};
+
 export type TicketImportRowResult = TicketImportRowInput & {
   status: ImportRowStatus;
   reason?: string;
@@ -184,4 +218,9 @@ export function normName(value: string | null | undefined): string {
 
 export function nameKey(value: string | null | undefined): string {
   return normName(value).toLowerCase();
+}
+
+/** Time-import person match: dots/spaces/no-separator are equivalent. */
+export function personMatchKey(value: string | null | undefined): string {
+  return nameKey(value).replace(/[.\s]/g, '');
 }

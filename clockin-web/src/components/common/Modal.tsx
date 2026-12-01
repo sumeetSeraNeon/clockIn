@@ -12,7 +12,18 @@ type ModalProps = {
   onClose: () => void;
   children?: ReactNode;
   footer?: ReactNode;
+  /** Right side of the title row (e.g. Replace file). */
+  headerActions?: ReactNode;
   className?: string;
+  headerClassName?: string;
+  /**
+   * Body layout classes. When set, replaces default padding/overflow so
+   * callers can own spacing (cn does not dedupe conflicting utilities).
+   */
+  bodyClassName?: string;
+  footerClassName?: string;
+  /** Compact title + description typography. */
+  compactHeader?: boolean;
   /** md = short/confirm; lg = simple forms; xl = multi-field create/edit; 2xl/full = import. */
   size?: ModalSize;
 };
@@ -35,7 +46,12 @@ export function Modal({
   onClose,
   children,
   footer,
+  headerActions,
   className,
+  headerClassName,
+  bodyClassName,
+  footerClassName,
+  compactHeader = false,
   size = 'md',
 }: ModalProps) {
   useEffect(() => {
@@ -75,26 +91,60 @@ export function Modal({
           className,
         )}
       >
-        <div className="shrink-0 border-b border-border/70 px-6 py-5">
-          <h2
-            id="modal-title"
-            className="text-lg font-semibold tracking-tight text-ink"
-          >
-            {title}
-          </h2>
-          {description ? (
-            <p id={descriptionId} className="mt-1 text-sm text-slate">
-              {description}
-            </p>
-          ) : null}
+        <div
+          className={cn(
+            'shrink-0 border-b border-border/70',
+            compactHeader ? 'px-3 py-2' : 'px-6 py-5',
+            headerClassName,
+          )}
+        >
+          <div className="flex items-center justify-between gap-3">
+            <div className="min-w-0 flex-1">
+              <h2
+                id="modal-title"
+                className={cn(
+                  'font-semibold tracking-tight text-ink',
+                  compactHeader ? 'text-sm' : 'text-lg',
+                )}
+              >
+                {title}
+              </h2>
+              {description ? (
+                <p
+                  id={descriptionId}
+                  className={cn(
+                    'text-slate',
+                    compactHeader ? 'mt-0 text-[11px] leading-snug' : 'mt-1 text-sm',
+                  )}
+                >
+                  {description}
+                </p>
+              ) : null}
+            </div>
+            {headerActions ? (
+              <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
+                {headerActions}
+              </div>
+            ) : null}
+          </div>
         </div>
         {children ? (
-          <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5">
+          <div
+            className={
+              bodyClassName ??
+              'min-h-0 flex-1 overflow-y-auto px-6 py-5'
+            }
+          >
             {children}
           </div>
         ) : null}
         {footer ? (
-          <div className="flex shrink-0 justify-end gap-2 border-t border-border/70 px-6 py-4">
+          <div
+            className={cn(
+              'flex shrink-0 items-center justify-end gap-2 border-t border-border/70 px-6 py-4',
+              footerClassName,
+            )}
+          >
             {footer}
           </div>
         ) : null}

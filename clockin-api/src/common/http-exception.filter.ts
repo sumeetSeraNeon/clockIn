@@ -8,6 +8,20 @@ import {
 } from '@nestjs/common';
 import type { Request, Response } from 'express';
 
+function isPayloadTooLargeError(exception: unknown): boolean {
+  if (!exception || typeof exception !== 'object') return false;
+  const err = exception as {
+    name?: string;
+    type?: string;
+    status?: number;
+    statusCode?: number;
+  };
+  if (err.name === 'PayloadTooLargeError') return true;
+  if (err.type === 'entity.too.large') return true;
+  if (err.status === 413 || err.statusCode === 413) return true;
+  return false;
+}
+
 /**
  * Standard error envelope for all HTTP failures.
  * Never leaks stack traces or raw Prisma internals to the client.
@@ -42,6 +56,11 @@ export class HttpExceptionFilter implements ExceptionFilter {
           error = HttpStatus[statusCode] ?? 'Error';
         }
       }
+    } else if (isPayloadTooLargeError(exception)) {
+      statusCode = HttpStatus.PAYLOAD_TOO_LARGE;
+      error = 'Payload Too Large';
+      message =
+        'Request body too large — reduce the number of import rows or split the file';
     } else {
       this.logger.error(
         'Unhandled exception',

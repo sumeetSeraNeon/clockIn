@@ -25,6 +25,10 @@ import {
   LeaveImportCommitDto,
   LeaveImportPreviewDto,
 } from './dto/leave-import.dto';
+import {
+  TimeImportCommitDto,
+  TimeImportPreviewDto,
+} from './dto/time-import.dto';
 import { ImportsService } from './imports.service';
 
 @Controller('imports')
@@ -170,6 +174,34 @@ export class ImportsController {
       organisationId,
       membership,
       dto.yearMonth,
+      dto.rows,
+    );
+  }
+
+  @Post('time/preview')
+  @RequirePermission('time_entry', 'edit')
+  previewTime(
+    @CurrentOrg() organisationId: string,
+    @CurrentMembership() membership: AuthMembership,
+    @Body() dto: TimeImportPreviewDto,
+  ) {
+    return this.importsService.previewTime(
+      organisationId,
+      membership,
+      dto.rows,
+    );
+  }
+
+  @Post('time/commit')
+  @RequirePermission('time_entry', 'edit')
+  commitTime(
+    @CurrentOrg() organisationId: string,
+    @CurrentMembership() membership: AuthMembership,
+    @Body() dto: TimeImportCommitDto,
+  ) {
+    return this.importsService.commitTime(
+      organisationId,
+      membership,
       dto.rows,
     );
   }

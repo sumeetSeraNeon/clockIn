@@ -29,6 +29,7 @@ export class OrganisationsService {
         currency: true,
         managersCanSeeMargin: true,
         timersEnabled: true,
+        dailyHoursCapEnabled: true,
       },
     });
     if (!org) {
@@ -67,6 +68,9 @@ export class OrganisationsService {
           ...(dto.timersEnabled !== undefined
             ? { timersEnabled: dto.timersEnabled }
             : {}),
+          ...(dto.dailyHoursCapEnabled !== undefined
+            ? { dailyHoursCapEnabled: dto.dailyHoursCapEnabled }
+            : {}),
         },
         select: {
           id: true,
@@ -75,6 +79,7 @@ export class OrganisationsService {
           currency: true,
           managersCanSeeMargin: true,
           timersEnabled: true,
+          dailyHoursCapEnabled: true,
         },
       });
 

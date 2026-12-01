@@ -125,7 +125,7 @@ export function DayEntryList({
                   ) : null}
                   <p className="text-sm tabular-nums text-slate">{timeLabel}</p>
                   {line?.description ? (
-                    <p className="truncate text-sm text-slate">
+                    <p className="whitespace-normal break-words text-sm text-slate">
                       {line.description}
                     </p>
                   ) : null}

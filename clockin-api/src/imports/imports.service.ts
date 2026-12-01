@@ -10,6 +10,7 @@ import { ClientsService } from '../clients/clients.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { ProjectsService } from '../projects/projects.service';
 import { TasksService } from '../tasks/tasks.service';
+import { TimeService } from '../time/time.service';
 import { UtilisationService } from '../utilisation/utilisation.service';
 import {
   type ClientImportRowInput,
@@ -25,9 +26,12 @@ import {
   type TaskImportRowResult,
   type TicketImportRowInput,
   type TicketImportRowResult,
+  type TimeImportRowInput,
+  type TimeImportRowResult,
   IMPORT_MAX_ROWS,
   nameKey,
   normName,
+  personMatchKey,
   summarizeRows,
 } from './import.types';
 import {
@@ -37,6 +41,7 @@ import {
   parseDurationSeconds,
   parseUkDateTime,
 } from './ticket-import-parse';
+import { parseTimeImportSchedule } from './time-import-parse';
 import {
   normalizeCrApprovalLabel,
   normalizeTicketPriorityCode,
@@ -58,6 +63,14 @@ type LeaveMemberRow = {
   name: string;
   email: string;
 };
+
+function mapApprovalToEntryStatus(
+  value: string | null | undefined,
+): 'draft' | 'approved' {
+  const key = (value ?? '').trim().toLowerCase();
+  if (key === 'approved') return 'approved';
+  return 'draft';
+}
 
 function parseLeaveDaysInput(
   value: string,
@@ -85,6 +98,7 @@ export class ImportsService {
     private readonly projectsService: ProjectsService,
     private readonly tasksService: TasksService,
     private readonly utilisation: UtilisationService,
+    private readonly timeService: TimeService,
     private readonly audit: AuditService,
   ) {}
 
@@ -1590,6 +1604,454 @@ export class ImportsService {
     });
   }
 
+  // ─── time ─────────────────────────────────────────────────────────────────
+
+  async previewTime(
+    organisationId: string,
+    membership: AuthMembership,
+    rows: TimeImportRowInput[],
+  ) {
+    this.assertRowCount(rows);
+    this.assertCanImportTime(membership);
+    const [members, clients, projects, tasks] = await Promise.all([
+      this.loadActiveMembersForLeave(organisationId),
+      this.loadClients(organisationId, membership),
+      this.loadProjects(organisationId, membership),
+      this.loadTasks(organisationId, membership),
+    ]);
+    const resultRows = await this.validateTimeRows(
+      organisationId,
+      rows,
+      members,
+      clients,
+      projects,
+      tasks,
+    );
+    return {
+      rows: resultRows,
+      summary: summarizeRows(resultRows),
+      lookups: {
+        clients: this.toClientLookups(clients),
+        projects: this.toProjectLookups(projects),
+      },
+    };
+  }
+
+  async commitTime(
+    organisationId: string,
+    membership: AuthMembership,
+    rows: TimeImportRowInput[],
+  ): Promise<ImportCommitResult> {
+    this.assertRowCount(rows);
+    this.assertCanImportTime(membership);
+    const [members, clients, projects, tasks] = await Promise.all([
+      this.loadActiveMembersForLeave(organisationId),
+      this.loadClients(organisationId, membership),
+      this.loadProjects(organisationId, membership),
+      this.loadTasks(organisationId, membership),
+    ]);
+    const validated = await this.validateTimeRows(
+      organisationId,
+      rows,
+      members,
+      clients,
+      projects,
+      tasks,
+    );
+
+    let created = 0;
+    let skipped = 0;
+    let errors = 0;
+
+    for (const row of validated) {
+      if (row.excluded || row.status === 'excluded') {
+        skipped += 1;
+        continue;
+      }
+      if (row.status === 'skip') {
+        skipped += 1;
+        continue;
+      }
+      if (
+        row.status !== 'create' ||
+        !row.matchedUserId ||
+        !row.matchedClientId ||
+        !row.matchedProjectId ||
+        !row.parsedEntryDate ||
+        !row.parsedDurationMinutes ||
+        !row.description?.trim()
+      ) {
+        errors += 1;
+        continue;
+      }
+
+      try {
+        await this.timeService.createEntry(
+          organisationId,
+          membership,
+          row.matchedUserId,
+          {
+            entryDate: row.parsedEntryDate,
+            source: 'api',
+            ...(row.parsedStartTimeIso
+              ? { startTime: row.parsedStartTimeIso }
+              : {}),
+            ...(row.parsedEndTimeIso
+              ? { endTime: row.parsedEndTimeIso }
+              : {}),
+            line: {
+              durationMinutes: row.parsedDurationMinutes,
+              clientId: row.matchedClientId,
+              projectId: row.matchedProjectId,
+              ...(row.matchedTaskId ? { taskId: row.matchedTaskId } : {}),
+              description: row.description.trim(),
+            },
+            ...(row.parsedEntryStatus
+              ? { status: row.parsedEntryStatus }
+              : {}),
+          },
+        );
+        created += 1;
+      } catch (err) {
+        errors += 1;
+        const message =
+          err instanceof BadRequestException || err instanceof ForbiddenException
+            ? err.message
+            : 'Could not create time entry';
+        row.status = 'error';
+        row.reason = Array.isArray(message) ? message.join(', ') : String(message);
+      }
+    }
+
+    return this.commitMessage(created, skipped, errors);
+  }
+
+  private async validateTimeRows(
+    organisationId: string,
+    rows: TimeImportRowInput[],
+    members: LeaveMemberRow[],
+    clients: { id: string; name: string; status: string }[],
+    projects: {
+      id: string;
+      name: string;
+      clientId: string;
+      status: string;
+    }[],
+    tasks: {
+      id: string;
+      name: string;
+      projectId: string;
+      status: string;
+    }[],
+  ): Promise<TimeImportRowResult[]> {
+    const byEmail = new Map<string, LeaveMemberRow>();
+    for (const m of members) {
+      const key = m.email.trim().toLowerCase();
+      if (!byEmail.has(key)) byEmail.set(key, m);
+    }
+    const clientsByName = new Map<string, { id: string; name: string; status: string }[]>();
+    for (const c of clients) {
+      const key = nameKey(c.name);
+      const list = clientsByName.get(key) ?? [];
+      list.push(c);
+      clientsByName.set(key, list);
+    }
+    const projectsByClient = new Map<
+      string,
+      Map<string, { id: string; name: string; clientId: string; status: string }[]>
+    >();
+    for (const p of projects) {
+      const cMap = projectsByClient.get(p.clientId) ?? new Map();
+      const key = nameKey(p.name);
+      const list = cMap.get(key) ?? [];
+      list.push(p);
+      cMap.set(key, list);
+      projectsByClient.set(p.clientId, cMap);
+    }
+    const tasksByProject = new Map<
+      string,
+      Map<string, { id: string; name: string; projectId: string; status: string }[]>
+    >();
+    for (const t of tasks) {
+      const pMap = tasksByProject.get(t.projectId) ?? new Map();
+      const key = nameKey(t.name);
+      const list = pMap.get(key) ?? [];
+      list.push(t);
+      pMap.set(key, list);
+      tasksByProject.set(t.projectId, pMap);
+    }
+
+    type SlotJob = {
+      index: number;
+      base: TimeImportRowResult;
+      userId: string;
+      memberName: string;
+      clientId: string;
+      projectId: string;
+      matchedTaskId?: string;
+      entryDate: string;
+      durationMinutes: number;
+      startTimeIso: string | null;
+      endTimeIso: string | null;
+      parsedEntryStatus: 'draft' | 'approved';
+    };
+
+    const out: TimeImportRowResult[] = new Array(rows.length);
+    const slotJobs: SlotJob[] = [];
+
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i]!;
+      const base: TimeImportRowResult = {
+        ...row,
+        status: 'error',
+        reason: undefined,
+        matchedUserId: undefined,
+        matchedMemberName: undefined,
+        matchedClientId: undefined,
+        matchedProjectId: undefined,
+        matchedTaskId: undefined,
+        parsedEntryDate: undefined,
+        parsedStartTimeIso: undefined,
+        parsedEndTimeIso: undefined,
+        parsedDurationMinutes: undefined,
+        parsedEntryStatus: undefined,
+      };
+
+      if (row.excluded) {
+        out[i] = { ...base, status: 'excluded', reason: undefined };
+        continue;
+      }
+
+      const email = row.email?.trim().toLowerCase();
+      if (!email) {
+        out[i] = { ...base, reason: 'Email is required' };
+        continue;
+      }
+      const member = byEmail.get(email);
+      if (!member) {
+        out[i] = { ...base, reason: 'No active member with this email' };
+        continue;
+      }
+      if (personMatchKey(member.name) !== personMatchKey(row.name ?? '')) {
+        out[i] = {
+          ...base,
+          matchedUserId: member.userId,
+          matchedMemberName: member.name,
+          reason: `Name does not match member for this email (expected ${member.name})`,
+        };
+        continue;
+      }
+
+      const clientName = row.clientName?.trim();
+      if (!clientName) {
+        out[i] = {
+          ...base,
+          matchedUserId: member.userId,
+          matchedMemberName: member.name,
+          reason: 'Client is required',
+        };
+        continue;
+      }
+      const clientHits = clientsByName.get(nameKey(clientName)) ?? [];
+      if (clientHits.length === 0) {
+        out[i] = {
+          ...base,
+          matchedUserId: member.userId,
+          matchedMemberName: member.name,
+          reason: `Client not found: ${clientName}`,
+        };
+        continue;
+      }
+      if (clientHits.length > 1) {
+        out[i] = {
+          ...base,
+          matchedUserId: member.userId,
+          matchedMemberName: member.name,
+          reason: `Ambiguous client name: ${clientName}`,
+        };
+        continue;
+      }
+      const client = clientHits[0]!;
+
+      const projectName = row.projectName?.trim();
+      if (!projectName) {
+        out[i] = {
+          ...base,
+          matchedUserId: member.userId,
+          matchedMemberName: member.name,
+          matchedClientId: client.id,
+          reason: 'Project is required',
+        };
+        continue;
+      }
+      const projectHits =
+        projectsByClient.get(client.id)?.get(nameKey(projectName)) ?? [];
+      if (projectHits.length === 0) {
+        out[i] = {
+          ...base,
+          matchedUserId: member.userId,
+          matchedMemberName: member.name,
+          matchedClientId: client.id,
+          reason: `Project not found under client ${client.name}: ${projectName}`,
+        };
+        continue;
+      }
+      if (projectHits.length > 1) {
+        out[i] = {
+          ...base,
+          matchedUserId: member.userId,
+          matchedMemberName: member.name,
+          matchedClientId: client.id,
+          reason: `Ambiguous project name under client ${client.name}: ${projectName}`,
+        };
+        continue;
+      }
+      const project = projectHits[0]!;
+
+      let matchedTaskId: string | undefined;
+      const taskName = row.taskName?.trim();
+      if (taskName) {
+        const taskHits =
+          tasksByProject.get(project.id)?.get(nameKey(taskName)) ?? [];
+        if (taskHits.length === 0) {
+          out[i] = {
+            ...base,
+            matchedUserId: member.userId,
+            matchedMemberName: member.name,
+            matchedClientId: client.id,
+            matchedProjectId: project.id,
+            reason: `Task not found under project ${project.name}: ${taskName}`,
+          };
+          continue;
+        }
+        if (taskHits.length > 1) {
+          out[i] = {
+            ...base,
+            matchedUserId: member.userId,
+            matchedMemberName: member.name,
+            matchedClientId: client.id,
+            matchedProjectId: project.id,
+            reason: `Ambiguous task name under project ${project.name}: ${taskName}`,
+          };
+          continue;
+        }
+        matchedTaskId = taskHits[0]!.id;
+      }
+
+      if (!row.description?.trim()) {
+        out[i] = {
+          ...base,
+          matchedUserId: member.userId,
+          matchedMemberName: member.name,
+          matchedClientId: client.id,
+          matchedProjectId: project.id,
+          matchedTaskId,
+          reason: 'Description is required',
+        };
+        continue;
+      }
+
+      const schedule = parseTimeImportSchedule({
+        startDate: row.startDate,
+        startTime: row.startTime,
+        endDate: row.endDate,
+        endTime: row.endTime,
+        durationH: row.durationH,
+        durationDecimal: row.durationDecimal,
+      });
+      if (!schedule.ok) {
+        out[i] = {
+          ...base,
+          matchedUserId: member.userId,
+          matchedMemberName: member.name,
+          matchedClientId: client.id,
+          matchedProjectId: project.id,
+          matchedTaskId,
+          reason: schedule.reason || 'Invalid schedule',
+        };
+        continue;
+      }
+
+      slotJobs.push({
+        index: i,
+        base,
+        userId: member.userId,
+        memberName: member.name,
+        clientId: client.id,
+        projectId: project.id,
+        matchedTaskId,
+        entryDate: schedule.entryDate,
+        durationMinutes: schedule.durationMinutes,
+        startTimeIso: schedule.startTimeIso,
+        endTimeIso: schedule.endTimeIso,
+        parsedEntryStatus: mapApprovalToEntryStatus(row.approvalStatus),
+      });
+    }
+
+    const CONCURRENCY = 8;
+    let cursor = 0;
+    const runSlotJob = async (job: SlotJob): Promise<void> => {
+      try {
+        await this.timeService.assertImportSlotWritable(
+          organisationId,
+          job.userId,
+          job.entryDate,
+          job.durationMinutes,
+          job.startTimeIso,
+          job.endTimeIso,
+        );
+        out[job.index] = {
+          ...job.base,
+          status: 'create',
+          reason: undefined,
+          matchedUserId: job.userId,
+          matchedMemberName: job.memberName,
+          matchedClientId: job.clientId,
+          matchedProjectId: job.projectId,
+          matchedTaskId: job.matchedTaskId,
+          parsedEntryDate: job.entryDate,
+          parsedStartTimeIso: job.startTimeIso,
+          parsedEndTimeIso: job.endTimeIso,
+          parsedDurationMinutes: job.durationMinutes,
+          parsedEntryStatus: job.parsedEntryStatus,
+        };
+      } catch (err) {
+        const message =
+          err instanceof BadRequestException || err instanceof ForbiddenException
+            ? err.message
+            : 'Period locked or overlaps an existing entry';
+        out[job.index] = {
+          ...job.base,
+          status: 'error',
+          matchedUserId: job.userId,
+          matchedMemberName: job.memberName,
+          matchedClientId: job.clientId,
+          matchedProjectId: job.projectId,
+          matchedTaskId: job.matchedTaskId,
+          parsedEntryDate: job.entryDate,
+          parsedStartTimeIso: job.startTimeIso,
+          parsedEndTimeIso: job.endTimeIso,
+          parsedDurationMinutes: job.durationMinutes,
+          parsedEntryStatus: job.parsedEntryStatus,
+          reason: Array.isArray(message) ? message.join(', ') : String(message),
+        };
+      }
+    };
+
+    const workers = Array.from(
+      { length: Math.min(CONCURRENCY, Math.max(slotJobs.length, 0)) },
+      async () => {
+        while (cursor < slotJobs.length) {
+          const job = slotJobs[cursor++]!;
+          await runSlotJob(job);
+        }
+      },
+    );
+    await Promise.all(workers);
+
+    return out;
+  }
+
   // ─── leave ────────────────────────────────────────────────────────────────
 
   async previewLeave(
@@ -1649,7 +2111,11 @@ export class ImportsService {
         skipped += 1;
         continue;
       }
-      if (row.status === 'error' || !row.matchedUserId || row.parsedLeaveDays == null) {
+      if (
+        row.status === 'error' ||
+        !row.matchedUserId ||
+        row.parsedLeaveDays == null
+      ) {
         errors += 1;
         continue;
       }
@@ -1839,6 +2305,15 @@ export class ImportsService {
     if (role !== 'owner' && role !== 'admin' && role !== 'team_manager') {
       throw new ForbiddenException(
         'Only owners, admins, and team managers can import leave',
+      );
+    }
+  }
+
+  private assertCanImportTime(membership: AuthMembership): void {
+    const role = highestRoleName(membership.roles.map((r) => r.name));
+    if (role !== 'owner' && role !== 'admin') {
+      throw new ForbiddenException(
+        'Only owners and admins can import timesheet entries',
       );
     }
   }

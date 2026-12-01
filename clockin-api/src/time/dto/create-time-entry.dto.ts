@@ -5,6 +5,7 @@ import {
   IsDefined,
   IsIn,
   IsInt,
+  IsNotEmpty,
   IsOptional,
   IsString,
   IsUUID,
@@ -15,6 +16,7 @@ import {
 
 const AREAS = ['functional', 'technical', 'integration', 'pm'] as const;
 const SOURCES = ['timer', 'manual', 'api'] as const;
+const ENTRY_STATUSES = ['draft', 'approved'] as const;
 
 /** Shared line payload for create-entry (first line) and add-line. */
 export class TimeLineInputDto {
@@ -68,10 +70,10 @@ export class TimeLineInputDto {
   @IsBoolean()
   billable?: boolean;
 
-  @IsOptional()
   @IsString()
+  @IsNotEmpty({ message: 'Description is required' })
   @MaxLength(10000)
-  description?: string;
+  description!: string;
 }
 
 export class CreateTimeEntryDto {
@@ -81,6 +83,11 @@ export class CreateTimeEntryDto {
   @IsOptional()
   @IsIn(SOURCES)
   source?: (typeof SOURCES)[number];
+
+  /** Import-only: create as draft or approved. Default draft. */
+  @IsOptional()
+  @IsIn(ENTRY_STATUSES)
+  status?: (typeof ENTRY_STATUSES)[number];
 
   @IsOptional()
   @IsDateString()

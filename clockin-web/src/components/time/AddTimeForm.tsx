@@ -69,6 +69,8 @@ type AddTimeFormProps = {
   initialEntry?: TimeEntry | null;
   /** FIX 2 — other entries for overlap checks (same user/day). */
   existingEntries?: TimeEntry[];
+  /** When true, enforce 8h daily limit client-side. */
+  dailyHoursCapEnabled?: boolean;
   submitLabel?: string;
   /** Hide Cancel (inline strip on timesheet). */
   hideCancel?: boolean;
@@ -105,6 +107,7 @@ export function AddTimeForm({
   defaultRange = null,
   initialEntry = null,
   existingEntries = [],
+  dailyHoursCapEnabled = false,
   submitLabel = 'Save entry',
   hideCancel = false,
   onSubmit,
@@ -258,6 +261,10 @@ export function AddTimeForm({
       setError('Pick a task, or select a ticket to log without a task.');
       return;
     }
+    if (!description.trim()) {
+      setError('Description is required.');
+      return;
+    }
     if (!startTime || !endTime) {
       setError('Start and end time are required.');
       return;
@@ -314,17 +321,19 @@ export function AddTimeForm({
       setError('End time must be at least 1 minute after start.');
       return;
     }
-    const already = dayLoggedMinutes(
-      existingEntries,
-      entryDate,
-      initialEntry?.id,
-    );
-    if (already + addMinutes > DAILY_CAP_MINUTES) {
-      const remaining = Math.max(0, DAILY_CAP_MINUTES - already);
-      setError(
-        `This would exceed the 8h daily limit. ${formatHoursMinutes(already)} already logged today; ${formatHoursMinutes(remaining)} remaining.`,
+    if (dailyHoursCapEnabled) {
+      const already = dayLoggedMinutes(
+        existingEntries,
+        entryDate,
+        initialEntry?.id,
       );
-      return;
+      if (already + addMinutes > DAILY_CAP_MINUTES) {
+        const remaining = Math.max(0, DAILY_CAP_MINUTES - already);
+        setError(
+          `This would exceed the 8h daily limit. ${formatHoursMinutes(already)} already logged today; ${formatHoursMinutes(remaining)} remaining.`,
+        );
+        return;
+      }
     }
 
     setError(null);
@@ -436,13 +445,16 @@ export function AddTimeForm({
         </FormField>
       </div>
 
-      <FormField label="What did you do?" htmlFor="add-time-note">
-        <Input
+      <FormField label="What did you do?" htmlFor="add-time-note" required>
+        <textarea
           id="add-time-note"
           value={description}
           onChange={(e) => setDescription(e.target.value)}
-          placeholder="Short note"
+          placeholder="Describe the work (required)"
           disabled={submitting}
+          required
+          rows={4}
+          className="w-full resize-y rounded-lg border border-border bg-card px-3 py-2 text-sm text-ink placeholder:text-slate focus:border-coral focus:outline-none focus:ring-2 focus:ring-coral/30 disabled:opacity-60"
         />
       </FormField>
 

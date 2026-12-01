@@ -131,6 +131,7 @@ export function TimeLineForm({
   const [form, setForm] = useState<FormState>(EMPTY);
   const [errors, setErrors] = useState<{
     duration?: string;
+    description?: string;
   }>({});
 
   useEffect(() => {
@@ -213,7 +214,7 @@ export function TimeLineForm({
 
   async function handleSubmit(event: FormEvent) {
     event.preventDefault();
-    const nextErrors: { duration?: string } = {};
+    const nextErrors: { duration?: string; description?: string } = {};
     const durationMinutes = hideDuration
       ? 1
       : minutesFromParts(form.durationHours, form.durationMinutes);
@@ -221,8 +222,13 @@ export function TimeLineForm({
     if (!hideDuration && durationMinutes < 1) {
       nextErrors.duration = 'Duration must be at least 1 minute.';
     }
+    if (!form.description.trim()) {
+      nextErrors.description = 'Description is required.';
+    }
     setErrors(nextErrors);
     if (Object.keys(nextErrors).length > 0) return;
+
+    const trimmedDescription = form.description.trim();
 
     const base = {
       taskId: form.taskId || undefined,
@@ -230,7 +236,7 @@ export function TimeLineForm({
       clientId: form.clientId || undefined,
       ticketId: form.ticketId || undefined,
       area: form.area || undefined,
-      description: form.description.trim() || undefined,
+      description: trimmedDescription,
       durationMinutes,
     };
 
@@ -241,7 +247,7 @@ export function TimeLineForm({
         clientId: form.clientId || null,
         ticketId: form.ticketId || null,
         area: form.area || null,
-        description: form.description.trim() || null,
+        description: trimmedDescription,
         durationMinutes,
         ...(canSetBillable ? { billable: form.billable } : {}),
       };
@@ -261,12 +267,20 @@ export function TimeLineForm({
 
   return (
     <form onSubmit={handleSubmit} className="space-y-4">
-      <FormField label="Description" htmlFor="line-description">
-        <Input
+      <FormField
+        label="Description"
+        htmlFor="line-description"
+        required
+        error={errors.description}
+      >
+        <textarea
           id="line-description"
           value={form.description}
           onChange={(e) => setField('description', e.target.value)}
-          placeholder="What are you working on?"
+          placeholder="Describe the work (required)"
+          required
+          rows={4}
+          className="w-full resize-y rounded-lg border border-border bg-card px-3 py-2 text-sm text-ink placeholder:text-slate focus:border-coral focus:outline-none focus:ring-2 focus:ring-coral/30"
         />
       </FormField>
 
@@ -481,12 +495,14 @@ export function TimerBarFields({
 
   return (
     <div className="flex w-full min-w-0 flex-col gap-3">
-      <Input
+      <textarea
         value={description}
         onChange={(e) => onDescriptionChange(e.target.value)}
-        placeholder="What are you working on?"
+        placeholder="Describe the work (required)"
         disabled={disabled}
-        className="w-full min-w-0"
+        rows={2}
+        required
+        className="w-full min-w-0 resize-y rounded-lg border border-border bg-card px-3 py-2 text-sm text-ink placeholder:text-slate focus:border-coral focus:outline-none focus:ring-2 focus:ring-coral/30 disabled:opacity-60"
       />
       <div className="flex min-w-0 flex-col gap-3 sm:flex-row sm:items-end">
         <label className="flex min-h-[4.75rem] min-w-0 w-full flex-col gap-1 text-xs text-slate sm:flex-1">

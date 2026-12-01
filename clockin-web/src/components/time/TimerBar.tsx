@@ -81,8 +81,11 @@ export function TimerBar({
   const busy = starting || stopping;
 
   async function handleStart() {
+    if (!description.trim()) {
+      return;
+    }
     await onStart({
-      description,
+      description: description.trim(),
       taskId,
       ticketId: ticketId || undefined,
     });
@@ -142,11 +145,13 @@ export function TimerBar({
                   type="button"
                   onClick={() => void handleStart()}
                   loading={starting}
-                  disabled={busy || atDailyCap}
+                  disabled={busy || atDailyCap || !description.trim()}
                   title={
                     atDailyCap
                       ? 'Daily 8h limit reached'
-                      : undefined
+                      : !description.trim()
+                        ? 'Description is required'
+                        : undefined
                   }
                   className="min-w-[5.5rem]"
                 >

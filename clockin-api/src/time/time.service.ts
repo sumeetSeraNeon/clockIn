@@ -169,6 +169,7 @@ export class TimeService {
 
     try {
       const entry = await this.prisma.$transaction(async (tx) => {
+        const entryStatus = dto.status === 'approved' ? 'approved' : 'draft';
         const created = await tx.timeEntry.create({
           data: {
             organisationId,
@@ -176,13 +177,14 @@ export class TimeService {
             entryDate: new Date(dto.entryDate),
             startTime,
             endTime,
-            status: 'draft',
+            status: entryStatus,
             source,
             timeLines: {
               create: {
                 organisationId,
                 ...lineData,
                 isFirstLine: true,
+                status: entryStatus,
               },
             },
           },
@@ -802,6 +804,15 @@ export class TimeService {
       { excludeLineId: existing.id },
     );
 
+    let nextDescription: string | undefined;
+    if (dto.description !== undefined) {
+      const desc = dto.description?.trim() ?? '';
+      if (!desc) {
+        throw new BadRequestException('Description is required');
+      }
+      nextDescription = desc;
+    }
+
     try {
       const result = await this.prisma.timeLine.updateMany({
         where: { id: existing.id, organisationId },
@@ -818,8 +829,8 @@ export class TimeService {
           ...(dto.durationMinutes !== undefined
             ? { durationMinutes: dto.durationMinutes }
             : {}),
-          ...(dto.description !== undefined
-            ? { description: dto.description }
+          ...(nextDescription !== undefined
+            ? { description: nextDescription }
             : {}),
         },
       });
@@ -1009,7 +1020,13 @@ export class TimeService {
       crNumber: null,
       durationMinutes: dto.durationMinutes,
       billable,
-      description: dto.description ?? null,
+      description: (() => {
+        const desc = dto.description?.trim();
+        if (!desc) {
+          throw new BadRequestException('Description is required');
+        }
+        return desc;
+      })(),
     };
   }
 
@@ -1151,6 +1168,42 @@ export class TimeService {
   }
 
   /**
+   * Timesheet import — ensure the date is unlocked and the range does not overlap.
+   * When start/end ISO are null, derive a closed range from duration (same as createEntry).
+   */
+  async assertImportSlotWritable(
+    organisationId: string,
+    userId: string,
+    entryDate: string,
+    durationMinutes: number,
+    startTimeIso: string | null,
+    endTimeIso: string | null,
+  ): Promise<void> {
+    const day = entryDate.slice(0, 10);
+    await this.timesheets.assertDateUnlocked(organisationId, userId, day);
+
+    let startTime = startTimeIso ? new Date(startTimeIso) : null;
+    let endTime = endTimeIso ? new Date(endTimeIso) : null;
+    if (!startTime || !endTime) {
+      const mins = Number(durationMinutes);
+      if (!Number.isFinite(mins) || mins < 1) {
+        throw new BadRequestException('Duration must be at least 1 minute');
+      }
+      startTime =
+        startTime ?? new Date(`${day}T09:00:00.000Z`);
+      endTime = new Date(startTime.getTime() + mins * 60_000);
+    }
+
+    await this.assertNoTimeOverlap(
+      organisationId,
+      userId,
+      day,
+      startTime,
+      endTime,
+    );
+  }
+
+  /**
    * FIX 2 — reject overlapping closed [start, end) ranges for the same user/day.
    * Open timers (endTime null) are ignored. Touching endpoints (end === next start) are OK.
    */
@@ -1225,6 +1278,12 @@ export class TimeService {
   ): Promise<void> {
     const mins = Number(additionalMinutes);
     if (!Number.isFinite(mins) || mins <= 0) return;
+
+    const org = await this.prisma.organisation.findUnique({
+      where: { id: organisationId },
+      select: { dailyHoursCapEnabled: true },
+    });
+    if (!org?.dailyHoursCapEnabled) return;
 
     const day = entryDate.slice(0, 10);
     const dayStart = new Date(`${day}T00:00:00.000Z`);

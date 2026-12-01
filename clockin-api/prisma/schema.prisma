@@ -34,6 +34,8 @@ model Organisation {
   managersCanSeeMargin Boolean @default(false) @map("managers_can_see_margin")
   /// When true, timesheet shows Start timer; default is range-based add time only
   timersEnabled Boolean @default(false) @map("timers_enabled")
+  /// When true, logged minutes per user/day cannot exceed 8h; default off
+  dailyHoursCapEnabled Boolean @default(false) @map("daily_hours_cap_enabled")
   /// active | suspended
   status    String   @default("active")
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz

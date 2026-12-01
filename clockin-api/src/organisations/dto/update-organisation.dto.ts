@@ -25,4 +25,9 @@ export class UpdateOrganisationDto {
   @IsOptional()
   @IsBoolean()
   timersEnabled?: boolean;
+
+  /** Enforce 8h daily timesheet limit (default off). */
+  @IsOptional()
+  @IsBoolean()
+  dailyHoursCapEnabled?: boolean;
 }

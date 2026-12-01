@@ -7,7 +7,8 @@ export type ImportKind =
   | 'projects'
   | 'tasks'
   | 'tickets'
-  | 'leave';
+  | 'leave'
+  | 'time';
 
 export const IMPORT_HEADERS: Record<ImportKind, string[]> = {
   clients: ['client name'],
@@ -15,6 +16,14 @@ export const IMPORT_HEADERS: Record<ImportKind, string[]> = {
   tasks: ['client name', 'project name', 'task name'],
   tickets: ['ticket id', 'subject', 'status', 'type'],
   leave: ['name', 'email', 'leave days'],
+  time: [
+    'name',
+    'email',
+    'client name',
+    'project name',
+    'description',
+    'start date',
+  ],
 };
 
 export const IMPORT_TEMPLATE_FILENAME: Record<ImportKind, string> = {
@@ -23,6 +32,7 @@ export const IMPORT_TEMPLATE_FILENAME: Record<ImportKind, string> = {
   tasks: 'tasks-import-template.csv',
   tickets: 'tickets-import-template.csv',
   leave: 'leave-import-template.csv',
+  time: 'timesheet-import-template.csv',
 };
 
 export type ParsedImportRow = {
@@ -30,10 +40,20 @@ export type ParsedImportRow = {
   clientName?: string;
   projectName?: string;
   taskName?: string;
-  /** Leave import */
+  /** Leave / time import */
   memberName?: string;
   memberEmail?: string;
   leaveDays?: string;
+  /** Time import */
+  description?: string;
+  startDate?: string;
+  endDate?: string;
+  startTime?: string;
+  endTime?: string;
+  durationH?: string;
+  durationDecimal?: string;
+  /** Clockify Approval status → draft | approved */
+  approvalStatus?: string;
   /** Freshdesk ticket fields */
   reference?: string;
   title?: string;
@@ -94,6 +114,46 @@ function cell(row: Record<string, unknown>, header: string): string {
   return '';
 }
 
+/** First non-empty cell among header aliases (Clockify + template). */
+function cellAlias(
+  row: Record<string, unknown>,
+  ...headers: string[]
+): string {
+  for (const header of headers) {
+    const value = cell(row, header);
+    if (value) return value;
+  }
+  return '';
+}
+
+/** True if the sheet has at least one of the given header names. */
+function hasAnyHeader(present: Set<string>, ...headers: string[]): boolean {
+  return headers.some((h) => present.has(normHeader(h)));
+}
+
+function assertTimeImportHeaders(present: Set<string>): void {
+  const hasName = hasAnyHeader(present, 'name', 'user');
+  const hasEmail = hasAnyHeader(present, 'email');
+  const hasClient = hasAnyHeader(present, 'client name', 'client');
+  const hasProject = hasAnyHeader(present, 'project name', 'project');
+  const hasDescription = hasAnyHeader(present, 'description');
+  const hasStartDate = hasAnyHeader(present, 'start date');
+
+  const missing: string[] = [];
+  if (!hasName) missing.push('name (or User)');
+  if (!hasEmail) missing.push('email');
+  if (!hasClient) missing.push('client name (or Client)');
+  if (!hasProject) missing.push('project name (or Project)');
+  if (!hasDescription) missing.push('description');
+  if (!hasStartDate) missing.push('start date');
+
+  if (missing.length) {
+    throw new Error(
+      `Missing column(s): ${missing.join(', ')}. Clockify exports and the timesheet template are both accepted.`,
+    );
+  }
+}
+
 /** Download a CSV template with the exact headers for this import. */
 export function downloadImportTemplate(kind: ImportKind): void {
   const headers =
@@ -127,7 +187,23 @@ export function downloadImportTemplate(kind: ImportKind): void {
           'CR Value',
           'CR Currency',
         ]
-      : IMPORT_HEADERS[kind];
+      : kind === 'time'
+        ? [
+            'User',
+            'Email',
+            'Client',
+            'Project',
+            'Task',
+            'Description',
+            'Start Date',
+            'End Date',
+            'Start Time',
+            'End Time',
+            'Duration (h)',
+            'Duration (decimal)',
+            'Approval Status',
+          ]
+        : IMPORT_HEADERS[kind];
   const csv = `${headers.join(',')}\n`;
   const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
   const url = URL.createObjectURL(blob);
@@ -165,14 +241,18 @@ export async function parseImportFile(
     throw new Error(`Import is limited to ${IMPORT_MAX_ROWS} rows`);
   }
 
-  const required = IMPORT_HEADERS[kind];
   const first = raw[0];
   const present = new Set(Object.keys(first).map(normHeader));
-  const missing = required.filter((h) => !present.has(normHeader(h)));
-  if (missing.length) {
-    throw new Error(
-      `Missing column(s): ${missing.join(', ')}. Expected: ${required.join(', ')}`,
-    );
+  if (kind === 'time') {
+    assertTimeImportHeaders(present);
+  } else {
+    const required = IMPORT_HEADERS[kind];
+    const missing = required.filter((h) => !present.has(normHeader(h)));
+    if (missing.length) {
+      throw new Error(
+        `Missing column(s): ${missing.join(', ')}. Expected: ${required.join(', ')}`,
+      );
+    }
   }
 
   return raw.map((row, index) => {
@@ -201,6 +281,28 @@ export async function parseImportFile(
         memberName: cell(row, 'name'),
         memberEmail: cell(row, 'email'),
         leaveDays: cell(row, 'leave days'),
+      };
+    }
+    if (kind === 'time') {
+      return {
+        ...base,
+        memberName: cellAlias(row, 'name', 'user'),
+        memberEmail: cellAlias(row, 'email'),
+        clientName: cellAlias(row, 'client name', 'client'),
+        projectName: cellAlias(row, 'project name', 'project'),
+        taskName: cellAlias(row, 'task name', 'task'),
+        description: cellAlias(row, 'description'),
+        startDate: cellAlias(row, 'start date'),
+        endDate: cellAlias(row, 'end date'),
+        startTime: cellAlias(row, 'start time'),
+        endTime: cellAlias(row, 'end time'),
+        durationH: cellAlias(row, 'duration h', 'duration (h)'),
+        durationDecimal: cellAlias(
+          row,
+          'duration decimal',
+          'duration (decimal)',
+        ),
+        approvalStatus: cellAlias(row, 'approval status'),
       };
     }
 

@@ -19,6 +19,7 @@ import { Modal } from '@/components/common/Modal';
 import { PageHeader } from '@/components/common/PageHeader';
 import { ListSkeleton } from '@/components/common/Skeleton';
 import { useToast } from '@/components/common/Toast';
+import { ImportModal } from '@/components/import/ImportModal';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
 import { api } from '@/lib/api-client';
@@ -88,6 +89,8 @@ function TimePageInner() {
   const { me } = useAuth();
   const { can } = usePermissions();
   const canEdit = can('time_entry', 'edit');
+  const canImportTime =
+    me?.highestRole === 'owner' || me?.highestRole === 'admin';
   const myMembershipId = me?.membership?.id ?? null;
 
   const today = toDateParam(new Date());
@@ -109,6 +112,7 @@ function TimePageInner() {
   );
 
   const [modal, setModal] = useState<ModalKind>(null);
+  const [importOpen, setImportOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [starting, setStarting] = useState(false);
   const [stopping, setStopping] = useState(false);
@@ -420,7 +424,7 @@ function TimePageInner() {
       toast.error('Pick an assigned task before starting the timer');
       return;
     }
-    if (todayTotalMinutes >= 8 * 60) {
+    if (dailyHoursCapEnabled && todayTotalMinutes >= 8 * 60) {
       toast.error(
         'Daily 8h limit reached — edit or remove time before starting a timer.',
       );
@@ -428,13 +432,18 @@ function TimePageInner() {
     }
     setStarting(true);
     try {
+      const description = values.description.trim();
+      if (!description) {
+        toast.error('Description is required');
+        return;
+      }
       const body: CreateTimeEntryInput = {
         entryDate: today,
         source: 'timer',
         startTime: wallIsoNowOnDate(today),
         line: {
           durationMinutes: 1,
-          description: values.description.trim() || undefined,
+          description,
           taskId: values.taskId,
           ...(values.ticketId ? { ticketId: values.ticketId } : {}),
         },
@@ -463,7 +472,10 @@ function TimePageInner() {
         0,
       );
       const withoutRunning = Math.max(0, todayTotalMinutes - runningMins);
-      if (withoutRunning + elapsed > 8 * 60) {
+      if (
+        dailyHoursCapEnabled &&
+        withoutRunning + elapsed > 8 * 60
+      ) {
         const remaining = Math.max(0, 8 * 60 - withoutRunning);
         toast.error(
           `Stopping would exceed the 8h daily limit (${remaining}m remaining, timer at ${elapsed}m). Edit or remove other time first.`,
@@ -515,7 +527,7 @@ function TimePageInner() {
           projectId: values.projectId || undefined,
           clientId: values.clientId || undefined,
           durationMinutes,
-          description: values.description.trim() || undefined,
+          description: values.description.trim(),
           ...(values.ticketId ? { ticketId: values.ticketId } : {}),
         },
       };
@@ -556,7 +568,7 @@ function TimePageInner() {
           projectId: values.projectId || null,
           clientId: values.clientId || null,
           durationMinutes,
-          description: values.description.trim() || null,
+          description: values.description.trim(),
           ticketId: values.ticketId || null,
         } satisfies UpdateTimeLineInput,
       });
@@ -688,9 +700,13 @@ function TimePageInner() {
       ),
     [weekEntries],
   );
-  const atDailyCap = todayTotalMinutes >= 8 * 60;
+  const dailyHoursCapEnabled =
+    me?.organisation?.dailyHoursCapEnabled === true;
+  const atDailyCap =
+    dailyHoursCapEnabled && todayTotalMinutes >= 8 * 60;
   const dailyRemaining = Math.max(0, 8 * 60 - todayTotalMinutes);
-  const nearDailyCap = !atDailyCap && dailyRemaining <= 60;
+  const nearDailyCap =
+    dailyHoursCapEnabled && !atDailyCap && dailyRemaining <= 60;
   const timerBlockingSubmit = Boolean(running);
 
   function openAddTime(opts?: {
@@ -873,6 +889,15 @@ function TimePageInner() {
           </div>
 
           <div className="flex flex-wrap items-center justify-end gap-2">
+            {canImportTime ? (
+              <Button
+                type="button"
+                variant="secondary"
+                onClick={() => setImportOpen(true)}
+              >
+                Import
+              </Button>
+            ) : null}
             {canMutateTime ? (
               <Button
                 type="button"
@@ -906,7 +931,11 @@ function TimePageInner() {
             <span className="font-medium tabular-nums">
               {formatHoursMinutes(todayTotalMinutes)}
             </span>
-            <span className="text-slate"> of 8h today</span>
+            {dailyHoursCapEnabled ? (
+              <span className="text-slate"> of 8h today</span>
+            ) : (
+              <span className="text-slate"> today</span>
+            )}
           </p>
           <p className="text-sm text-ink">
             <span className="font-medium tabular-nums">
@@ -1097,7 +1126,11 @@ function TimePageInner() {
             onStartTimer={
               timersEnabled
                 ? (taskId) => {
-                    void handleStart({ description: '', taskId });
+                    const task = tasks.find((t) => t.id === taskId);
+                    void handleStart({
+                      description: task?.name?.trim() || 'Timer',
+                      taskId,
+                    });
                   }
                 : undefined
             }
@@ -1146,6 +1179,7 @@ function TimePageInner() {
                 : null
             }
             existingEntries={formExistingEntries}
+            dailyHoursCapEnabled={dailyHoursCapEnabled}
             submitting={submitting}
             submitLabel="Add entry"
             onSubmit={handleAddTimeSubmit}
@@ -1167,6 +1201,7 @@ function TimePageInner() {
             projects={projects}
             initialEntry={modal.entry}
             existingEntries={formExistingEntries}
+            dailyHoursCapEnabled={dailyHoursCapEnabled}
             submitting={submitting}
             submitLabel="Save entry"
             onSubmit={handleEditEntrySubmit}
@@ -1224,6 +1259,16 @@ function TimePageInner() {
         loading={stopping}
         onConfirm={() => runConfirmedAction()}
         onCancel={() => setConfirmAction(null)}
+      />
+
+      <ImportModal
+        open={importOpen && canImportTime}
+        kind="time"
+        onClose={() => setImportOpen(false)}
+        onImported={() => {
+          refresh();
+          void reloadSheets();
+        }}
       />
     </div>
   );

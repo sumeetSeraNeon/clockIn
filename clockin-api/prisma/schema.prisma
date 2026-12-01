@@ -36,6 +36,8 @@ model Organisation {
   timersEnabled Boolean @default(false) @map("timers_enabled")
   /// When true, logged minutes per user/day cannot exceed 8h; default off
   dailyHoursCapEnabled Boolean @default(false) @map("daily_hours_cap_enabled")
+  /// Dates strictly before this day cannot accept time (editable org cutoff)
+  timesheetLockBefore DateTime? @map("timesheet_lock_before") @db.Date
   /// active | suspended
   status    String   @default("active")
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz

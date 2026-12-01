@@ -1323,14 +1323,6 @@ export class ImportsService {
           reason: 'Client (or Tags) is required',
         };
       }
-      if (!projectName && !row.projectId) {
-        return {
-          ...row,
-          clientName,
-          status: 'error' as const,
-          reason: 'Project is required',
-        };
-      }
 
       let matchedClient =
         row.clientId != null
@@ -1339,6 +1331,17 @@ export class ImportsService {
       if (!matchedClient && clientName) {
         matchedClient = clientsByKey.get(nameKey(clientName)) ?? null;
       }
+
+      if (!projectName && !row.projectId) {
+        return {
+          ...row,
+          clientName,
+          status: 'error' as const,
+          reason: 'Project is required',
+          matchedClientId: matchedClient?.id ?? null,
+        };
+      }
+
       if (!matchedClient) {
         return {
           ...row,

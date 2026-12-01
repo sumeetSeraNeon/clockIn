@@ -44,6 +44,8 @@ export type MeOrganisation = {
   timersEnabled?: boolean;
   /** When true, enforce 8h daily timesheet limit */
   dailyHoursCapEnabled?: boolean;
+  /** Dates strictly before this YYYY-MM-DD are locked for time entry */
+  timesheetLockBefore?: string | null;
 };
 
 /** Response shape of GET /api/me */

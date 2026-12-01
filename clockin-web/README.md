@@ -27,6 +27,12 @@ Open http://localhost:3001 → login → dashboard shows `/api/me` profile.
 - Login page, protected app shell, dashboard stub
 - Design tokens (coral / paper / ink) in `globals.css`
 
+## Dates
+
+- **Display (UI copy, badges, toasts):** always `formatDisplayDate` / `formatDisplayDateRange` from `src/lib/date-range.ts` → `25 Nov 2026`.
+- **Wire (API, query params, `<input type="date">`):** `YYYY-MM-DD` only.
+- Do not interpolate raw ISO dates into user-visible strings.
+
 ## Next
 
 Build shared UI primitives, then Clients screens as the template (see `explainer/frontend/`).

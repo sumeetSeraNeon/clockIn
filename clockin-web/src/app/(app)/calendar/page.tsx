@@ -17,7 +17,7 @@ import { ListSkeleton } from '@/components/common/Skeleton';
 import { useToast } from '@/components/common/Toast';
 import { Button } from '@/components/ui/Button';
 import { api } from '@/lib/api-client';
-import { toDateParam } from '@/lib/date-range';
+import { formatDisplayDate, toDateParam } from '@/lib/date-range';
 import { getErrorMessage } from '@/lib/get-error-message';
 import {
   findOverlappingEntry,
@@ -75,6 +75,10 @@ export default function CalendarPage() {
   const [calendarReady, setCalendarReady] = useState(false);
 
   const canMutateTime = canEdit;
+  const timesheetLockBefore =
+    me?.organisation?.timesheetLockBefore?.slice(0, 10) || null;
+  const dayLockedByOrg = (day: string) =>
+    Boolean(timesheetLockBefore && day < timesheetLockBefore);
 
   const {
     data: entries,
@@ -215,6 +219,15 @@ export default function CalendarPage() {
     entry: TimeEntry,
     next: { entryDate: string; startTime: string; endTime: string | null },
   ) {
+    if (
+      dayLockedByOrg(entry.entryDate.slice(0, 10)) ||
+      dayLockedByOrg(next.entryDate.slice(0, 10))
+    ) {
+      toast.error(
+        `Dates before ${formatDisplayDate(timesheetLockBefore!)} are locked by organisation settings.`,
+      );
+      throw new Error('Organisation timesheet lock');
+    }
     if (next.startTime && next.endTime) {
       const dayEntries = entries.filter(
         (e) => e.entryDate.slice(0, 10) === next.entryDate.slice(0, 10),
@@ -257,6 +270,13 @@ export default function CalendarPage() {
       );
       return;
     }
+    if (dayLockedByOrg(entry.entryDate.slice(0, 10))) {
+      toast.push(
+        `Organisation lock — viewing only for dates before ${formatDisplayDate(timesheetLockBefore!)}.`,
+        'info',
+      );
+      return;
+    }
     if (!canMutateTime) {
       toast.error('You cannot edit time right now');
       return;
@@ -268,7 +288,11 @@ export default function CalendarPage() {
     <div className="mx-auto max-w-6xl space-y-6">
       <PageHeader
         title="Calendar"
-        description="Overview of logged and locked time. Drag a range to add an entry (not future dates). Submit from Timesheet."
+        description={
+          timesheetLockBefore
+            ? `Overview of logged time. Dates before ${formatDisplayDate(timesheetLockBefore)} are view-only (organisation lock). Submit from Timesheet.`
+            : 'Overview of logged and locked time. Drag a range to add an entry (not future dates). Submit from Timesheet.'
+        }
         helpKey="calendar"
       />
 
@@ -302,6 +326,12 @@ export default function CalendarPage() {
             const today = toDateParam(new Date());
             if (range.entryDate > today) {
               toast.error('Cannot log time for a future date');
+              return;
+            }
+            if (dayLockedByOrg(range.entryDate)) {
+              toast.error(
+                `Dates before ${formatDisplayDate(timesheetLockBefore!)} are locked by organisation settings.`,
+              );
               return;
             }
             const dayEntries = entries.filter(
@@ -339,6 +369,7 @@ export default function CalendarPage() {
               endTime: modal.range.endTime,
             }}
             existingEntries={entries}
+            timesheetLockBefore={timesheetLockBefore}
             submitting={submitting}
             submitLabel="Create entry"
             onSubmit={handleAddTimeSubmit}
@@ -359,6 +390,7 @@ export default function CalendarPage() {
             projects={projects}
             initialEntry={modal.entry}
             existingEntries={entries}
+            timesheetLockBefore={timesheetLockBefore}
             submitting={submitting}
             submitLabel="Save entry"
             onSubmit={handleEditEntrySubmit}

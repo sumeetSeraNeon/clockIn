@@ -78,6 +78,7 @@ export class MeController {
         managersCanSeeMargin: true,
         timersEnabled: true,
         dailyHoursCapEnabled: true,
+        timesheetLockBefore: true,
       },
     });
 
@@ -119,6 +120,9 @@ export class MeController {
             managersCanSeeMargin: organisation.managersCanSeeMargin,
             timersEnabled: organisation.timersEnabled,
             dailyHoursCapEnabled: organisation.dailyHoursCapEnabled,
+            timesheetLockBefore: organisation.timesheetLockBefore
+              ? organisation.timesheetLockBefore.toISOString().slice(0, 10)
+              : null,
           }
         : null,
       roles: membership.roles,

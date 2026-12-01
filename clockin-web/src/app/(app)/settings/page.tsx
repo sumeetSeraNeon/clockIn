@@ -15,7 +15,10 @@ import { useAuth } from '@/lib/auth-context';
 import { api } from '@/lib/api-client';
 import { cn } from '@/lib/cn';
 import { ensureCurrencyOption } from '@/lib/currencies';
-import { formatDisplayYearMonth } from '@/lib/date-range';
+import {
+  formatDisplayDate,
+  formatDisplayYearMonth,
+} from '@/lib/date-range';
 import { getFirebaseAuth } from '@/lib/firebase';
 import { getErrorMessage } from '@/lib/get-error-message';
 import {
@@ -42,6 +45,7 @@ type OrganisationSettings = {
   managersCanSeeMargin?: boolean;
   timersEnabled?: boolean;
   dailyHoursCapEnabled?: boolean;
+  timesheetLockBefore?: string | null;
 };
 
 const MONTH_LABELS = [
@@ -129,7 +133,14 @@ export default function SettingsPage() {
   const [dailyHoursCapEnabled, setDailyHoursCapEnabled] = useState(
     me?.organisation?.dailyHoursCapEnabled === true,
   );
+  const [timesheetLockDraft, setTimesheetLockDraft] = useState(
+    me?.organisation?.timesheetLockBefore?.slice(0, 10) ?? '',
+  );
   const [savingOrg, setSavingOrg] = useState(false);
+  const [savingLock, setSavingLock] = useState(false);
+  const [confirmLockAction, setConfirmLockAction] = useState<
+    null | 'save' | 'clear'
+  >(null);
 
   const [capacityMonth, setCapacityMonth] = useState(currentYearMonth);
   const [plannedHours, setPlannedHours] = useState('');
@@ -148,6 +159,9 @@ export default function SettingsPage() {
     setManagersCanSeeMargin(me?.organisation?.managersCanSeeMargin === true);
     setTimersEnabled(me?.organisation?.timersEnabled === true);
     setDailyHoursCapEnabled(me?.organisation?.dailyHoursCapEnabled === true);
+    setTimesheetLockDraft(
+      me?.organisation?.timesheetLockBefore?.slice(0, 10) ?? '',
+    );
     if (me?.user.id) {
       setNotifyPrefs(loadNotificationPrefs(me.user.id));
     }
@@ -159,6 +173,7 @@ export default function SettingsPage() {
     me?.organisation?.managersCanSeeMargin,
     me?.organisation?.timersEnabled,
     me?.organisation?.dailyHoursCapEnabled,
+    me?.organisation?.timesheetLockBefore,
   ]);
 
   useEffect(() => {
@@ -271,6 +286,11 @@ export default function SettingsPage() {
     }
   }
 
+  const savedTimesheetLock =
+    me?.organisation?.timesheetLockBefore?.slice(0, 10) ?? '';
+  const lockDraftValue = timesheetLockDraft.trim().slice(0, 10);
+  const lockDraftChanged = lockDraftValue !== savedTimesheetLock;
+
   async function handleSaveOrg(event?: FormEvent) {
     event?.preventDefault();
     if (!canEditOrg) return;
@@ -297,6 +317,50 @@ export default function SettingsPage() {
       toast.error(getErrorMessage(err, 'Could not save organisation settings'));
     } finally {
       setSavingOrg(false);
+    }
+  }
+
+  function requestSaveLock() {
+    if (!canEditOrg) return;
+    if (!lockDraftValue) {
+      toast.error('Pick a lock date, or use Clear lock to remove it.');
+      return;
+    }
+    if (!lockDraftChanged) {
+      toast.success('Timesheet lock is already set to this date.');
+      return;
+    }
+    setConfirmLockAction('save');
+  }
+
+  function requestClearLock() {
+    if (!canEditOrg) return;
+    if (!savedTimesheetLock && !lockDraftValue) return;
+    setConfirmLockAction('clear');
+  }
+
+  async function handleConfirmLockAction() {
+    if (!canEditOrg || !confirmLockAction) return;
+    setSavingLock(true);
+    try {
+      const next =
+        confirmLockAction === 'clear' ? null : lockDraftValue || null;
+      const res = await api<OrganisationSettings>('/organisation', {
+        method: 'PATCH',
+        body: { timesheetLockBefore: next },
+      });
+      await refreshMe();
+      setTimesheetLockDraft(res.timesheetLockBefore?.slice(0, 10) ?? '');
+      setConfirmLockAction(null);
+      toast.success(
+        res.timesheetLockBefore
+          ? `Timesheet locked before ${formatDisplayDate(res.timesheetLockBefore)}`
+          : 'Timesheet lock removed',
+      );
+    } catch (err) {
+      toast.error(getErrorMessage(err, 'Could not update timesheet lock'));
+    } finally {
+      setSavingLock(false);
     }
   }
 
@@ -659,6 +723,69 @@ export default function SettingsPage() {
               </label>
             </form>
           </div>
+
+          <div className="rounded-xl border border-border/80 bg-card p-4 sm:p-5">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-semibold text-ink">
+                  Timesheet lock
+                </h3>
+                <p className="mt-0.5 text-sm text-slate">
+                  People can still view older days, but cannot add, edit, or
+                  submit time before the lock date.
+                </p>
+              </div>
+              <span
+                className={cn(
+                  'rounded-full border px-2.5 py-0.5 text-xs font-medium',
+                  savedTimesheetLock
+                    ? 'border-amber-200 bg-amber-50 text-amber-900'
+                    : 'border-navy/15 bg-paper text-slate',
+                )}
+              >
+                {savedTimesheetLock
+                  ? `Locked before ${formatDisplayDate(savedTimesheetLock)}`
+                  : 'No lock'}
+              </span>
+            </div>
+            <div className="mt-4 flex flex-wrap items-end gap-3">
+              <FormField
+                label="Lock date"
+                htmlFor="org-timesheet-lock"
+                hint="Dates strictly before this day are view-only."
+              >
+                <Input
+                  id="org-timesheet-lock"
+                  type="date"
+                  value={timesheetLockDraft}
+                  disabled={savingLock}
+                  onChange={(e) => setTimesheetLockDraft(e.target.value)}
+                  className="w-auto max-w-xs"
+                />
+              </FormField>
+              <Button
+                type="button"
+                size="sm"
+                className="mb-px"
+                loading={savingLock && confirmLockAction === 'save'}
+                disabled={savingLock || !lockDraftChanged || !lockDraftValue}
+                onClick={requestSaveLock}
+              >
+                Save lock
+              </Button>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                className="mb-px"
+                loading={savingLock && confirmLockAction === 'clear'}
+                disabled={savingLock || (!savedTimesheetLock && !lockDraftValue)}
+                onClick={requestClearLock}
+              >
+                Clear lock
+              </Button>
+            </div>
+          </div>
         </section>
       ) : null}
 
@@ -783,6 +910,31 @@ export default function SettingsPage() {
         onConfirm={() => void handleConfirmSaveCapacity()}
         onCancel={() => {
           if (!savingCapacity) setConfirmCapacityOpen(false);
+        }}
+      />
+
+      <ConfirmDialog
+        open={confirmLockAction === 'save'}
+        title="Lock timesheet history?"
+        description={`Lock all time before ${formatDisplayDate(lockDraftValue)}. People can still view those days, but cannot add, edit, or submit time before that date.`}
+        confirmLabel="Save lock"
+        loading={savingLock}
+        onConfirm={() => void handleConfirmLockAction()}
+        onCancel={() => {
+          if (!savingLock) setConfirmLockAction(null);
+        }}
+      />
+
+      <ConfirmDialog
+        open={confirmLockAction === 'clear'}
+        title="Remove timesheet lock?"
+        description="Anyone with time access will be able to add, edit, and submit entries on past dates again (subject to other period locks)."
+        confirmLabel="Clear lock"
+        danger
+        loading={savingLock}
+        onConfirm={() => void handleConfirmLockAction()}
+        onCancel={() => {
+          if (!savingLock) setConfirmLockAction(null);
         }}
       />
     </div>

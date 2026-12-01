@@ -424,6 +424,12 @@ function TimePageInner() {
       toast.error('Pick an assigned task before starting the timer');
       return;
     }
+    if (dayLockedByOrg(today)) {
+      toast.error(
+        `Dates before ${formatDisplayDate(timesheetLockBefore!)} are locked by organisation settings.`,
+      );
+      return;
+    }
     if (dailyHoursCapEnabled && todayTotalMinutes >= 8 * 60) {
       toast.error(
         'Daily 8h limit reached — edit or remove time before starting a timer.',
@@ -602,7 +608,18 @@ function TimePageInner() {
     mode === 'day' ? daySheet : mode === 'week' ? weekSheet : customSheet;
   const periodLocked =
     mode === 'day' ? dayLocked : mode === 'week' ? weekLocked : customLocked;
+  const activeSlotDay = mode === 'day' ? today : slotDay;
+  const timesheetLockBefore =
+    me?.organisation?.timesheetLockBefore?.slice(0, 10) || null;
+  const dayLockedByOrg = (day: string) =>
+    Boolean(timesheetLockBefore && day < timesheetLockBefore);
+  const rangeTouchesOrgLock = Boolean(
+    timesheetLockBefore && periodFrom < timesheetLockBefore,
+  );
   const canMutateTime = canEdit && !periodLocked;
+  const activeDayOrgLocked = dayLockedByOrg(activeSlotDay);
+  const canMutateActiveDay = canMutateTime && !activeDayOrgLocked;
+  const canSubmitOrgOk = !rangeTouchesOrgLock;
 
   const periodDayList = useMemo(() => {
     if (mode === 'day') return [today];
@@ -654,8 +671,6 @@ function TimePageInner() {
     customRange.to,
     periodDayList,
   ]);
-
-  const activeSlotDay = mode === 'day' ? today : slotDay;
 
   const panelEntries = useMemo(() => {
     if (mode === 'day' || panelFocus === 'range') return periodEntries;
@@ -721,6 +736,12 @@ function TimePageInner() {
     const day = opts?.entryDate ?? activeSlotDay;
     if (day > today) {
       toast.error('Cannot log time for a future date');
+      return;
+    }
+    if (dayLockedByOrg(day)) {
+      toast.error(
+        `Dates before ${formatDisplayDate(timesheetLockBefore!)} are locked by organisation settings.`,
+      );
       return;
     }
     if (day === today && atDailyCap) {
@@ -820,6 +841,13 @@ function TimePageInner() {
                     Locked
                   </span>
                 ) : null}
+                {timesheetLockBefore &&
+                (activeDayOrgLocked || rangeTouchesOrgLock) ? (
+                  <span className="rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-900">
+                    View only · before{' '}
+                    {formatDisplayDate(timesheetLockBefore)}
+                  </span>
+                ) : null}
               </div>
               {mode === 'week' ? (
                 <div className="flex flex-wrap items-center gap-1.5">
@@ -884,7 +912,9 @@ function TimePageInner() {
                 ? 'Stop the running timer before submitting.'
                 : periodLocked
                   ? 'This period is locked — entries are read-only.'
-                  : 'Submit draft time when ready. After approval you can still add drafts and submit again.'}
+                  : activeDayOrgLocked || rangeTouchesOrgLock
+                    ? `Organisation lock — viewing only for dates before ${formatDisplayDate(timesheetLockBefore!)}. You can browse history but cannot add, edit, or submit those days.`
+                    : 'Submit draft time when ready. After approval you can still add drafts and submit again.'}
             </p>
           </div>
 
@@ -898,7 +928,7 @@ function TimePageInner() {
                 Import
               </Button>
             ) : null}
-            {canMutateTime ? (
+            {canMutateActiveDay ? (
               <Button
                 type="button"
                 variant="secondary"
@@ -916,6 +946,7 @@ function TimePageInner() {
                   submittingPeriod ||
                   !activeSheet?.canSubmit ||
                   periodLocked ||
+                  !canSubmitOrgOk ||
                   timerBlockingSubmit
                 }
                 onClick={() => setConfirmAction({ kind: 'submit-period' })}
@@ -968,7 +999,11 @@ function TimePageInner() {
           tasks={tasks}
           projects={projects}
           canEdit={
-            (canMutateTime && !dayLocked && timersEnabled) || Boolean(running)
+            (canMutateActiveDay &&
+              !dayLocked &&
+              timersEnabled &&
+              !dayLockedByOrg(today)) ||
+            Boolean(running)
           }
           starting={starting}
           stopping={stopping}
@@ -1090,7 +1125,7 @@ function TimePageInner() {
               entries={periodEntries}
               projectsById={projectsById}
               tasks={tasks}
-              disabled={!canMutateTime}
+              disabled={!canMutateActiveDay}
               onAddRange={(range) =>
                 openAddTime({
                   entryDate: range.entryDate,
@@ -1105,10 +1140,15 @@ function TimePageInner() {
             tasks={tasks}
             projectsById={projectsById}
             entries={panelEntries}
-            canEdit={canMutateTime}
+            canEdit={
+              panelFocus === 'range'
+                ? canMutateTime && !rangeTouchesOrgLock
+                : canMutateActiveDay
+            }
             canSubmit={
               Boolean(activeSheet?.canSubmit) &&
               !periodLocked &&
+              canSubmitOrgOk &&
               !timerBlockingSubmit
             }
             submittingTaskId={submittingTaskId}
@@ -1121,8 +1161,26 @@ function TimePageInner() {
                 entryDate: entryDate ?? activeSlotDay,
               });
             }}
-            onEditEntry={(entry) => setModal({ type: 'edit-entry', entry })}
-            onDeleteEntry={(entry) => setDeleting(entry)}
+            onEditEntry={(entry) => {
+              const day = entry.entryDate.slice(0, 10);
+              if (dayLockedByOrg(day)) {
+                toast.error(
+                  `Dates before ${formatDisplayDate(timesheetLockBefore!)} are locked by organisation settings.`,
+                );
+                return;
+              }
+              setModal({ type: 'edit-entry', entry });
+            }}
+            onDeleteEntry={(entry) => {
+              const day = entry.entryDate.slice(0, 10);
+              if (dayLockedByOrg(day)) {
+                toast.error(
+                  `Dates before ${formatDisplayDate(timesheetLockBefore!)} are locked by organisation settings.`,
+                );
+                return;
+              }
+              setDeleting(entry);
+            }}
             onStartTimer={
               timersEnabled
                 ? (taskId) => {
@@ -1180,6 +1238,7 @@ function TimePageInner() {
             }
             existingEntries={formExistingEntries}
             dailyHoursCapEnabled={dailyHoursCapEnabled}
+            timesheetLockBefore={timesheetLockBefore}
             submitting={submitting}
             submitLabel="Add entry"
             onSubmit={handleAddTimeSubmit}
@@ -1202,6 +1261,7 @@ function TimePageInner() {
             initialEntry={modal.entry}
             existingEntries={formExistingEntries}
             dailyHoursCapEnabled={dailyHoursCapEnabled}
+            timesheetLockBefore={timesheetLockBefore}
             submitting={submitting}
             submitLabel="Save entry"
             onSubmit={handleEditEntrySubmit}

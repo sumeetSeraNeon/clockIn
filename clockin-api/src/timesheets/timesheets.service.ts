@@ -112,6 +112,11 @@ export class TimesheetsService {
     const end = this.dateOnly(dto.periodEnd);
     const taskId = dto.taskId ?? null;
 
+    await this.assertOrgTimesheetLock(
+      organisationId,
+      dto.periodStart.slice(0, 10),
+    );
+
     const stats = await this.entryStats(organisationId, userId, start, end);
     if (stats.runningCount > 0) {
       throw new BadRequestException(
@@ -136,6 +141,26 @@ export class TimesheetsService {
           ? 'No draft time for this task to submit'
           : 'Log at least one time entry before submitting',
       );
+    }
+
+    const org = await this.prisma.organisation.findUnique({
+      where: { id: organisationId },
+      select: { timesheetLockBefore: true },
+    });
+    if (org?.timesheetLockBefore) {
+      const lockYmd = org.timesheetLockBefore.toISOString().slice(0, 10);
+      const lockedDraft = await this.prisma.timeEntry.findFirst({
+        where: {
+          ...draftWhere,
+          entryDate: { lt: this.dateOnly(lockYmd) },
+        },
+        select: { id: true, entryDate: true },
+      });
+      if (lockedDraft) {
+        throw new BadRequestException(
+          `Cannot submit: some entries are before the organisation lock date (${lockYmd}).`,
+        );
+      }
     }
 
     let period = await this.prisma.timesheetPeriod.findFirst({
@@ -1001,7 +1026,7 @@ export class TimesheetsService {
   }
 
   /**
-   * Block creates only when the day is hard-locked.
+   * Block creates when the day is hard-locked (period) or before the org cutoff.
    * Approved periods stay open for new draft entries (re-submit later).
    */
   async assertDateUnlocked(
@@ -1009,11 +1034,11 @@ export class TimesheetsService {
     userId: string,
     entryDate: Date | string,
   ): Promise<void> {
-    const day = this.dateOnly(
+    const dayYmd =
       typeof entryDate === 'string'
         ? entryDate.slice(0, 10)
-        : entryDate.toISOString().slice(0, 10),
-    );
+        : entryDate.toISOString().slice(0, 10);
+    const day = this.dateOnly(dayYmd);
 
     const locked = await this.prisma.timesheetPeriod.findFirst({
       where: {
@@ -1029,6 +1054,27 @@ export class TimesheetsService {
     if (locked) {
       throw new ForbiddenException(
         'This date is locked and cannot accept new time entries.',
+      );
+    }
+
+    await this.assertOrgTimesheetLock(organisationId, dayYmd);
+  }
+
+  /** Dates strictly before organisation.timesheetLockBefore are locked. */
+  private async assertOrgTimesheetLock(
+    organisationId: string,
+    dayYmd: string,
+  ): Promise<void> {
+    const org = await this.prisma.organisation.findUnique({
+      where: { id: organisationId },
+      select: { timesheetLockBefore: true },
+    });
+    if (!org?.timesheetLockBefore) return;
+
+    const lockYmd = org.timesheetLockBefore.toISOString().slice(0, 10);
+    if (dayYmd < lockYmd) {
+      throw new ForbiddenException(
+        `Dates before ${lockYmd} are locked by organisation settings.`,
       );
     }
   }

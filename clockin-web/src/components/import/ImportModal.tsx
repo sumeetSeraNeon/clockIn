@@ -8,7 +8,6 @@ import {
   useRef,
   useState,
   type InputHTMLAttributes,
-  type SelectHTMLAttributes,
 } from 'react';
 import { ConfirmDialog } from '@/components/common/ConfirmDialog';
 import { Modal } from '@/components/common/Modal';
@@ -16,6 +15,7 @@ import { Pagination } from '@/components/common/Pagination';
 import { useToast } from '@/components/common/Toast';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
+import { SearchableSelect } from '@/components/ui/SearchableSelect';
 import { Select } from '@/components/ui/Select';
 import { api } from '@/lib/api-client';
 import { getErrorMessage } from '@/lib/get-error-message';
@@ -133,18 +133,6 @@ function CellInput({
   return <input className={cn(cellFieldClass, className)} {...rest} />;
 }
 
-function CellSelect({
-  className,
-  children,
-  ...rest
-}: SelectHTMLAttributes<HTMLSelectElement>) {
-  return (
-    <select className={cn(cellFieldClass, 'pr-6', className)} {...rest}>
-      {children}
-    </select>
-  );
-}
-
 function EditField({
   label,
   value,
@@ -162,7 +150,7 @@ function EditField({
         {label}
       </span>
       <CellInput
-        className="mt-0.5 bg-paper/60 hover:bg-card focus:bg-card"
+        className="mt-0.5 !border-navy/20 !bg-card"
         value={value ?? ''}
         disabled={disabled}
         onChange={(e) => onChange(e.target.value)}
@@ -171,19 +159,21 @@ function EditField({
   );
 }
 
-function statusAccent(status: ImportRowStatus): string {
-  switch (status) {
-    case 'create':
-      return 'border-l-emerald-400';
-    case 'update':
-      return 'border-l-sky-400';
-    case 'skip':
-      return 'border-l-slate-300';
-    case 'error':
-      return 'border-l-red-400';
-    case 'excluded':
-      return 'border-l-amber-400';
-  }
+/** Resolve client id from explicit pick, preview match, or unique lookup name. */
+function resolveImportClientId(
+  clientId: string | null | undefined,
+  clientName: string | null | undefined,
+  matchedClientId: string | null | undefined,
+  clients: ImportClientLookup[],
+): string | null {
+  if (clientId) return clientId;
+  if (matchedClientId) return matchedClientId;
+  const key = (clientName ?? '').trim().toLowerCase();
+  if (!key) return null;
+  const matches = clients.filter(
+    (c) => c.name.trim().toLowerCase() === key,
+  );
+  return matches[0]?.id ?? null;
 }
 
 type TimeStatusFilter = 'all' | 'create' | 'error' | 'removed';
@@ -487,7 +477,8 @@ export function ImportModal({
     writableCount > 0 &&
     !previewLoading &&
     !committing &&
-    (kind !== 'time' || (!previewFailed && summary.error === 0));
+    ((kind !== 'time' && kind !== 'tickets') ||
+      (!previewFailed && summary.error === 0));
 
   async function handleCommit() {
     if (kind === 'leave' && !yearMonth) {
@@ -525,6 +516,8 @@ export function ImportModal({
       ? `Import leave · ${formatDisplayYearMonth(yearMonth)}`
       : `Import ${KIND_LABEL[kind]}`;
   const hasPreview = drafts.length > 0 || Boolean(result);
+  const tableFirstPreview =
+    hasPreview && (kind === 'time' || kind === 'tickets');
   const modalSize = !hasPreview
     ? 'md'
     : kind === 'tickets' || (kind === 'time' && hasPreview)
@@ -548,17 +541,22 @@ export function ImportModal({
   }, [kind, drafts, leavePreviewPage]);
 
   const timeFilteredDrafts = useMemo(() => {
-    if (kind !== 'time') return drafts;
+    if (kind !== 'time' && kind !== 'tickets') return drafts;
     return drafts.filter((d) => {
       if (timeStatusFilter === 'all') return true;
       if (timeStatusFilter === 'removed') return Boolean(d.excluded);
       if (d.excluded) return false;
-      const preview = previewByKey.get(d.rowKey) as TimeImportRow | undefined;
+      const preview = previewByKey.get(d.rowKey);
       if (timeStatusFilter === 'error') {
         if (!preview) return !previewLoading;
         return preview.status === 'error';
       }
       if (timeStatusFilter === 'create') {
+        if (kind === 'tickets') {
+          return (
+            preview?.status === 'create' || preview?.status === 'update'
+          );
+        }
         return preview?.status === 'create';
       }
       return true;
@@ -570,15 +568,27 @@ export function ImportModal({
     Math.ceil(timeFilteredDrafts.length / TIME_PREVIEW_PAGE_SIZE),
   );
   const timePreviewDrafts = useMemo(() => {
-    if (kind !== 'time') return drafts;
+    if (kind !== 'time' && kind !== 'tickets') return drafts;
     const start = (leavePreviewPage - 1) * TIME_PREVIEW_PAGE_SIZE;
     return timeFilteredDrafts.slice(start, start + TIME_PREVIEW_PAGE_SIZE);
   }, [kind, drafts, timeFilteredDrafts, leavePreviewPage]);
+  const ticketsPreviewDrafts = timePreviewDrafts;
+
+  const clientsLoadKey = useMemo(
+    () => (clients.length ? clients.map((c) => c.id).join(',') : ''),
+    [clients],
+  );
+
+  const loadClientOptions = useCallback(async () => {
+    return clients.map((c) => ({ id: c.id, label: c.name }));
+  }, [clients]);
 
   useEffect(() => {
-    if (kind !== 'leave' && kind !== 'time') return;
+    if (kind !== 'leave' && kind !== 'time' && kind !== 'tickets') return;
     const totalPages =
-      kind === 'time' ? timePreviewTotalPages : leavePreviewTotalPages;
+      kind === 'time' || kind === 'tickets'
+        ? timePreviewTotalPages
+        : leavePreviewTotalPages;
     if (leavePreviewPage > totalPages) {
       setLeavePreviewPage(totalPages);
     }
@@ -625,22 +635,22 @@ export function ImportModal({
         }
         onClose={handleClose}
         size={modalSize}
-        compactHeader={kind === 'time' && hasPreview}
+        compactHeader={tableFirstPreview}
         className={
-          kind === 'time' && hasPreview
+          tableFirstPreview
             ? 'h-[92vh] max-h-[92vh] sm:rounded-xl'
             : undefined
         }
         bodyClassName={
-          kind === 'time' && hasPreview
+          tableFirstPreview
             ? 'flex min-h-0 flex-1 flex-col overflow-hidden px-0 py-0'
             : undefined
         }
         footerClassName={
-          kind === 'time' && hasPreview ? 'block px-3 py-2' : undefined
+          tableFirstPreview ? 'block px-3 py-2' : undefined
         }
         headerActions={
-          kind === 'time' && hasPreview ? (
+          tableFirstPreview ? (
             <>
               {fileName ? (
                 <span
@@ -670,7 +680,10 @@ export function ImportModal({
           ) : undefined
         }
         footer={
-          kind === 'time' && hasPreview && drafts.length > 0 && !result ? (
+          (kind === 'time' || kind === 'tickets') &&
+          tableFirstPreview &&
+          drafts.length > 0 &&
+          !result ? (
             <Pagination
               layout="bar"
               className="mt-0"
@@ -727,7 +740,7 @@ export function ImportModal({
         <div
           className={cn(
             'flex min-h-0 flex-col gap-3',
-            kind === 'time' && hasPreview && 'h-full min-h-0 flex-1 gap-0',
+            tableFirstPreview && 'h-full min-h-0 flex-1 gap-0',
           )}
         >
           <input
@@ -739,70 +752,40 @@ export function ImportModal({
               void handleFile(e.target.files?.[0] ?? null);
             }}
           />
-          {!(kind === 'time' && hasPreview) ? (
+          {!tableFirstPreview ? (
             <div className="shrink-0 space-y-2">
-              {kind === 'tickets' && hasPreview && fileName ? (
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-paper px-3.5 py-2.5">
-                  <p className="min-w-0 truncate text-sm text-navy">
-                    <span className="text-xs font-medium uppercase tracking-wide text-navy/45">
-                      File
-                    </span>{' '}
-                    <span className="font-medium">{fileName}</span>
-                  </p>
-                  <div className="flex shrink-0 items-center gap-3">
-                    <button
-                      type="button"
-                      disabled={committing}
-                      onClick={() => fileRef.current?.click()}
-                      className="text-sm font-medium text-coral underline-offset-2 hover:underline"
-                    >
-                      Replace file
-                    </button>
-                    <button
-                      type="button"
-                      className="text-xs font-medium text-slate underline-offset-2 hover:underline"
-                      onClick={() => downloadImportTemplate(kind)}
-                    >
-                      Template
-                    </button>
-                  </div>
-                </div>
-              ) : (
-                <>
-                  <button
-                    type="button"
-                    disabled={committing}
-                    onClick={() => fileRef.current?.click()}
-                    className={cn(
-                      'flex w-full flex-col items-start gap-1 rounded-xl border border-dashed border-navy/20 bg-paper px-4 py-3.5 text-left transition',
-                      'hover:border-coral/45 hover:bg-coral-tint/40',
-                      'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-coral',
-                    )}
-                  >
-                    <span className="text-sm font-semibold text-navy">
-                      {fileName ? 'Replace file' : 'Upload file to import'}
-                    </span>
-                    <span className="text-xs text-slate">
-                      {fileName
-                        ? fileName
-                        : 'CSV or Excel (.xlsx). Preview rows before you commit.'}
-                    </span>
-                  </button>
-                  <p className="text-xs text-slate">
-                    Need the column layout?{' '}
-                    <button
-                      type="button"
-                      className="font-medium text-coral underline-offset-2 hover:underline"
-                      onClick={() => downloadImportTemplate(kind)}
-                    >
-                      Download template
-                    </button>
-                    {kind === 'time'
-                      ? ' — Clockify detailed report exports are also accepted.'
-                      : null}
-                  </p>
-                </>
-              )}
+              <button
+                type="button"
+                disabled={committing}
+                onClick={() => fileRef.current?.click()}
+                className={cn(
+                  'flex w-full flex-col items-start gap-1 rounded-xl border border-dashed border-navy/20 bg-paper px-4 py-3.5 text-left transition',
+                  'hover:border-coral/45 hover:bg-coral-tint/40',
+                  'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-coral',
+                )}
+              >
+                <span className="text-sm font-semibold text-navy">
+                  {fileName ? 'Replace file' : 'Upload file to import'}
+                </span>
+                <span className="text-xs text-slate">
+                  {fileName
+                    ? fileName
+                    : 'CSV or Excel (.xlsx). Preview rows before you commit.'}
+                </span>
+              </button>
+              <p className="text-xs text-slate">
+                Need the column layout?{' '}
+                <button
+                  type="button"
+                  className="font-medium text-coral underline-offset-2 hover:underline"
+                  onClick={() => downloadImportTemplate(kind)}
+                >
+                  Download template
+                </button>
+                {kind === 'time'
+                  ? ' — Clockify detailed report exports are also accepted.'
+                  : null}
+              </p>
             </div>
           ) : null}
 
@@ -810,7 +793,7 @@ export function ImportModal({
             <p
               className={cn(
                 'shrink-0 text-sm font-medium text-danger',
-                kind === 'time' && hasPreview && 'px-3 py-2',
+                tableFirstPreview && 'px-3 py-2',
               )}
             >
               {parseError}
@@ -821,7 +804,7 @@ export function ImportModal({
             <div
               className={cn(
                 'shrink-0 border-b border-navy/15 pb-3 text-sm text-ink',
-                kind === 'time' && hasPreview && 'px-3 pt-2',
+                tableFirstPreview && 'px-3 pt-2',
               )}
             >
               <p className="font-medium">Import complete</p>
@@ -833,17 +816,17 @@ export function ImportModal({
             <div
               className={cn(
                 'flex min-h-0 flex-col gap-3',
-                kind === 'time' && 'min-h-0 flex-1 gap-0',
+                tableFirstPreview && 'min-h-0 flex-1 gap-0',
               )}
             >
               <div
                 className={cn(
                   'flex shrink-0 flex-col gap-2',
-                  kind === 'time' &&
+                  tableFirstPreview &&
                     'gap-0 border-b border-navy/10 px-3 py-1.5',
                 )}
               >
-                {kind === 'time' ? (
+                {kind === 'time' || kind === 'tickets' ? (
                   <div className="flex flex-wrap items-center gap-2">
                     {(
                       [
@@ -857,7 +840,9 @@ export function ImportModal({
                         value === 'all'
                           ? drafts.length
                           : value === 'create'
-                            ? summary.create
+                            ? kind === 'tickets'
+                              ? writableCount
+                              : summary.create
                             : value === 'error'
                               ? summary.error
                               : summary.excluded;
@@ -882,7 +867,9 @@ export function ImportModal({
                     })}
                     {summary.error > 0 ? (
                       <span className="text-[11px] text-amber-900">
-                        Fix or remove errors before import
+                        {kind === 'tickets'
+                          ? 'Fix or remove errors before import — match client/project or Type/Status'
+                          : 'Fix or remove errors before import'}
                       </span>
                     ) : null}
                     {previewLoading ? (
@@ -926,12 +913,7 @@ export function ImportModal({
                         <span className="text-xs text-slate">Updating…</span>
                       ) : null}
                     </div>
-                    {kind === 'tickets' ? (
-                      <p className="text-xs text-slate">
-                        Review each row, fix anything marked Error, then import.
-                        Update means that Ticket ID already exists in ClockIn.
-                      </p>
-                    ) : kind === 'leave' ? (
+                    {kind === 'leave' ? (
                       <p className="text-xs text-slate">
                         Rows match people by email (or unique name). Update
                         writes leave days for{' '}
@@ -945,7 +927,9 @@ export function ImportModal({
                 )}
               </div>
 
-              {kind !== 'time' && summary.error > 0 ? (
+              {kind !== 'time' &&
+              kind !== 'tickets' &&
+              summary.error > 0 ? (
                 <p className="shrink-0 rounded-lg border border-amber-200/80 bg-amber-50/90 px-3 py-2 text-sm text-amber-950">
                   {kind === 'leave' ? (
                     <>
@@ -958,13 +942,11 @@ export function ImportModal({
                     <>
                       {summary.error}{' '}
                       {summary.error === 1 ? 'row needs' : 'rows need'} a fix —
-                      {kind === 'tickets'
-                        ? ' match an existing client (or fix Type/Status), then try again'
-                        : kind === 'clients'
-                          ? ' correct the name'
-                          : kind === 'projects'
-                            ? ' correct the name or choose an existing client under Link to client'
-                            : ' correct the name or choose an existing client / project in the link columns'}
+                      {kind === 'clients'
+                        ? ' correct the name'
+                        : kind === 'projects'
+                          ? ' correct the name or choose an existing client under Link to client'
+                          : ' correct the name or choose an existing client / project in the link columns'}
                       .
                     </>
                   )}
@@ -1334,98 +1316,148 @@ export function ImportModal({
               <div
                 className={cn(
                   kind === 'tickets'
-                    ? 'import-scroll max-h-[min(55vh,32rem)] overflow-auto rounded-xl border border-navy/10 bg-paper/80'
+                    ? 'relative min-h-0 flex-1 overflow-auto bg-card'
                     : 'overflow-x-auto',
                 )}
               >
                 {kind === 'tickets' ? (
-                  <table className="w-full min-w-[72rem] border-collapse text-left text-sm">
-                    <colgroup>
-                      <col className="w-[5.5rem]" />
-                      <col className="w-[6.5rem]" />
-                      <col />
-                      <col className="w-[10rem]" />
-                      <col className="w-[10rem]" />
-                      <col className="w-[7rem]" />
-                      <col className="w-[7.5rem]" />
-                      <col className="w-[5.5rem]" />
-                      <col className="w-[8rem]" />
-                      <col className="w-[8.5rem]" />
-                    </colgroup>
+                  <table className="w-full min-w-[72rem] border-separate border-spacing-0 text-left text-[13px]">
                     <thead>
-                      <tr className="sticky top-0 z-10 border-b border-navy/10 bg-paper">
-                        <th className="px-3 py-2.5 text-[11px] font-semibold uppercase tracking-wide text-navy/50">
-                          Import
-                        </th>
-                        <th className="px-3 py-2.5 text-[11px] font-semibold uppercase tracking-wide text-navy/50">
-                          Ticket ID
-                        </th>
-                        <th className="px-3 py-2.5 text-[11px] font-semibold uppercase tracking-wide text-navy/50">
-                          Subject
-                        </th>
-                        <th className="px-3 py-2.5 text-[11px] font-semibold uppercase tracking-wide text-navy/50">
-                          Client
-                        </th>
-                        <th className="px-3 py-2.5 text-[11px] font-semibold uppercase tracking-wide text-navy/50">
-                          Project
-                        </th>
-                        <th className="px-3 py-2.5 text-[11px] font-semibold uppercase tracking-wide text-navy/50">
-                          Type
-                        </th>
-                        <th className="px-3 py-2.5 text-[11px] font-semibold uppercase tracking-wide text-navy/50">
-                          Status
-                        </th>
-                        <th className="px-3 py-2.5 text-[11px] font-semibold uppercase tracking-wide text-navy/50">
-                          Priority
-                        </th>
-                        <th className="px-3 py-2.5 text-[11px] font-semibold uppercase tracking-wide text-navy/50">
-                          Group
-                        </th>
-                        <th className="px-3 py-2.5 text-right text-[11px] font-semibold uppercase tracking-wide text-navy/50">
-                          Actions
-                        </th>
+                      <tr>
+                        {(
+                          [
+                            ['Match', true],
+                            ['Ticket ID', false],
+                            ['Subject', false],
+                            ['Client', false],
+                            ['Project', false],
+                            ['Type', false],
+                            ['Status', false],
+                            ['Priority', false],
+                            ['Group', false],
+                            ['Actions', false],
+                          ] as const
+                        ).map(([label, sticky]) => (
+                          <th
+                            key={label}
+                            className={cn(
+                              'sticky top-0 z-30 border-b border-navy/15 bg-[#ececf0] px-1.5 py-1.5 text-[10px] font-semibold uppercase tracking-wide text-navy/70',
+                              sticky &&
+                                'left-0 z-40 border-r border-navy/15 shadow-[3px_0_6px_-2px_rgba(15,23,42,0.12)]',
+                              label === 'Actions' && 'text-right',
+                              label === 'Subject' && 'min-w-[11rem]',
+                            )}
+                          >
+                            {label}
+                          </th>
+                        ))}
                       </tr>
                     </thead>
                     <tbody>
-                      {drafts.map((draft, rowIndex) => {
+                      {ticketsPreviewDrafts.map((draft) => {
                         const preview = previewByKey.get(draft.rowKey) as
                           | TicketImportRow
                           | undefined;
-                        const status = preview?.status ?? 'error';
-                        const reason = preview?.reason;
                         const isRemoved = Boolean(draft.excluded);
+                        const isValidating =
+                          !preview && previewLoading && !previewFailed;
+                        const status: ImportRowStatus | null = isRemoved
+                          ? 'excluded'
+                          : preview
+                            ? preview.status
+                            : isValidating
+                              ? null
+                              : previewLoading
+                                ? null
+                                : 'error';
+                        const reason = preview?.reason
+                          ? preview.reason
+                          : !preview &&
+                              !previewLoading &&
+                              !previewFailed &&
+                              !isRemoved
+                            ? 'Row was not returned by validation'
+                            : undefined;
+                        const statusDetail = reason;
                         const expanded = expandedTicketKeys.has(draft.rowKey);
+                        const cellClass =
+                          'border-b border-navy/[0.08] bg-card px-1.5 py-1 align-middle group-hover:bg-[#f0f0f3]';
+                        const compactInput =
+                          '!rounded !border-navy/15 !px-2 !py-1 text-[13px] leading-tight';
                         return (
                           <Fragment key={draft.rowKey}>
                             <tr
                               className={cn(
-                                'border-b border-navy/[0.06] border-l-4 align-top transition-colors',
-                                statusAccent(status),
-                                rowIndex % 2 === 0
-                                  ? 'bg-card/40'
-                                  : 'bg-transparent',
-                                'hover:bg-card/80',
-                                isRemoved && 'opacity-45',
+                                'group',
+                                isRemoved && 'opacity-50',
                               )}
                             >
-                              <td className="px-3 py-2.5">
-                                <span
-                                  className={cn(
-                                    'inline-flex rounded-full border px-2 py-0.5 text-xs font-medium',
-                                    statusTone(status),
-                                  )}
-                                >
-                                  {statusLabel(status)}
-                                </span>
-                                {reason ? (
-                                  <p className="mt-1 max-w-[6.5rem] text-xs leading-snug text-slate">
-                                    {reason}
-                                  </p>
-                                ) : null}
+                              <td
+                                className={cn(
+                                  cellClass,
+                                  'sticky left-0 z-20 w-[12rem] min-w-[12rem] max-w-[12rem] overflow-hidden border-r border-navy/15 shadow-[3px_0_6px_-2px_rgba(15,23,42,0.12)] group-hover:bg-[#f0f0f3]',
+                                )}
+                              >
+                                {isValidating || status == null ? (
+                                  <div className="rounded-md bg-slate-100 px-2 py-1.5 text-[11px] font-medium text-slate">
+                                    Validating…
+                                  </div>
+                                ) : (
+                                  <div
+                                    className={cn(
+                                      'rounded-md border-l-[3px] px-2 py-1.5',
+                                      status === 'error' &&
+                                        'border-l-danger bg-red-50/90',
+                                      status === 'create' &&
+                                        'border-l-emerald-500 bg-emerald-50/90',
+                                      status === 'excluded' &&
+                                        'border-l-amber-500 bg-amber-50/90',
+                                      status === 'update' &&
+                                        'border-l-sky-500 bg-sky-50/90',
+                                      status === 'skip' &&
+                                        'border-l-slate-400 bg-slate-100/90',
+                                    )}
+                                    title={statusDetail ?? undefined}
+                                  >
+                                    <p
+                                      className={cn(
+                                        'text-[11px] font-semibold tracking-wide',
+                                        status === 'error' && 'text-danger',
+                                        status === 'create' &&
+                                          'text-emerald-800',
+                                        status === 'excluded' &&
+                                          'text-amber-900',
+                                        status === 'update' && 'text-sky-900',
+                                        status === 'skip' && 'text-slate-700',
+                                      )}
+                                    >
+                                      {status === 'error'
+                                        ? 'Needs fix'
+                                        : status === 'create'
+                                          ? 'Ready'
+                                          : statusLabel(status)}
+                                    </p>
+                                    {statusDetail ? (
+                                      <p
+                                        className={cn(
+                                          'mt-0.5 line-clamp-2 text-[11px] leading-snug',
+                                          status === 'error'
+                                            ? 'text-red-800/85'
+                                            : 'text-navy/60',
+                                        )}
+                                      >
+                                        {statusDetail}
+                                      </p>
+                                    ) : null}
+                                  </div>
+                                )}
                               </td>
-                              <td className="px-2 py-2">
+                              <td className={cn(cellClass, 'min-w-[5.5rem]')}>
                                 <CellInput
-                                  className="min-w-[5rem] font-medium"
+                                  className={cn(
+                                    compactInput,
+                                    'min-w-[5rem] font-medium',
+                                  )}
                                   value={draft.reference ?? ''}
                                   disabled={isRemoved}
                                   onChange={(e) =>
@@ -1435,9 +1467,9 @@ export function ImportModal({
                                   }
                                 />
                               </td>
-                              <td className="px-2 py-2">
+                              <td className={cn(cellClass, 'min-w-[11rem]')}>
                                 <CellInput
-                                  className="min-w-[10rem]"
+                                  className={cn(compactInput, 'min-w-[10rem]')}
                                   value={draft.title ?? ''}
                                   disabled={isRemoved}
                                   onChange={(e) =>
@@ -1447,80 +1479,137 @@ export function ImportModal({
                                   }
                                 />
                               </td>
-                              <td className="px-2 py-2">
-                                <div className="space-y-0.5">
-                                  <CellInput
-                                    value={draft.clientName ?? ''}
-                                    disabled={isRemoved}
-                                    onChange={(e) =>
-                                      updateDraft(draft.rowKey, {
-                                        clientName: e.target.value,
-                                        clientId: null,
-                                        projectId: null,
-                                      })
-                                    }
-                                  />
-                                  <CellSelect
-                                    value={draft.clientId ?? ''}
-                                    disabled={isRemoved}
-                                    onChange={(e) =>
-                                      updateDraft(draft.rowKey, {
-                                        clientId: e.target.value || null,
-                                        projectId: null,
-                                      })
-                                    }
-                                  >
-                                    <option value="">Match by name</option>
-                                    {clients.map((c) => (
-                                      <option key={c.id} value={c.id}>
-                                        {c.name}
-                                      </option>
-                                    ))}
-                                  </CellSelect>
-                                </div>
+                              <td className={cn(cellClass, 'min-w-[11rem]')}>
+                                {(() => {
+                                  const resolvedClientId =
+                                    resolveImportClientId(
+                                      draft.clientId,
+                                      draft.clientName,
+                                      preview?.matchedClientId,
+                                      clients,
+                                    );
+                                  const clientLabel =
+                                    clients.find(
+                                      (c) => c.id === resolvedClientId,
+                                    )?.name ??
+                                    (draft.clientName?.trim() || null);
+                                  return (
+                                    <SearchableSelect
+                                      value={resolvedClientId ?? ''}
+                                      selectedLabel={clientLabel}
+                                      loadOptions={loadClientOptions}
+                                      loadKey={clientsLoadKey}
+                                      disabled={
+                                        isRemoved || !clientsLoadKey
+                                      }
+                                      allowClear
+                                      clearLabel="Clear client"
+                                      placeholder="Search clients…"
+                                      aria-label="Client"
+                                      className="min-w-[10rem]"
+                                      onChange={(id, option) => {
+                                        if (!id) {
+                                          updateDraft(draft.rowKey, {
+                                            clientId: null,
+                                            clientName: '',
+                                            projectId: null,
+                                            projectName: '',
+                                          });
+                                          return;
+                                        }
+                                        updateDraft(draft.rowKey, {
+                                          clientId: id,
+                                          clientName:
+                                            option?.label ??
+                                            draft.clientName ??
+                                            '',
+                                          projectId: null,
+                                          projectName: '',
+                                        });
+                                      }}
+                                    />
+                                  );
+                                })()}
                               </td>
-                              <td className="px-2 py-2">
-                                <div className="space-y-0.5">
-                                  <CellInput
-                                    value={draft.projectName ?? ''}
-                                    disabled={isRemoved}
-                                    onChange={(e) =>
-                                      updateDraft(draft.rowKey, {
-                                        projectName: e.target.value,
-                                        projectId: null,
-                                      })
-                                    }
-                                  />
-                                  <CellSelect
-                                    value={draft.projectId ?? ''}
-                                    disabled={isRemoved}
-                                    onChange={(e) =>
-                                      updateDraft(draft.rowKey, {
-                                        projectId: e.target.value || null,
-                                      })
-                                    }
-                                  >
-                                    <option value="">Match by name</option>
-                                    {projects
-                                      .filter((p) => {
-                                        const clientKey =
-                                          draft.clientId ||
-                                          preview?.matchedClientId ||
-                                          null;
-                                        return clientKey
-                                          ? p.clientId === clientKey
-                                          : true;
-                                      })
-                                      .map((p) => (
-                                        <option key={p.id} value={p.id}>
-                                          {p.name}
-                                        </option>
-                                      ))}
-                                  </CellSelect>
-                                </div>
+                              <td className={cn(cellClass, 'min-w-[11rem]')}>
+                                {(() => {
+                                  const clientKey = resolveImportClientId(
+                                    draft.clientId,
+                                    draft.clientName,
+                                    preview?.matchedClientId,
+                                    clients,
+                                  );
+                                  const projectOptions = clientKey
+                                    ? projects.filter(
+                                        (p) => p.clientId === clientKey,
+                                      )
+                                    : [];
+                                  const nameKey = (
+                                    draft.projectName ?? ''
+                                  )
+                                    .trim()
+                                    .toLowerCase();
+                                  const resolvedProjectId =
+                                    draft.projectId ||
+                                    preview?.matchedProjectId ||
+                                    (nameKey
+                                      ? (projectOptions.find(
+                                          (p) =>
+                                            p.name.trim().toLowerCase() ===
+                                            nameKey,
+                                        )?.id ?? null)
+                                      : null);
+                                  const projectLabel =
+                                    projectOptions.find(
+                                      (p) => p.id === resolvedProjectId,
+                                    )?.name ??
+                                    (draft.projectName?.trim() || null);
+                                  return (
+                                    <SearchableSelect
+                                      value={resolvedProjectId ?? ''}
+                                      selectedLabel={
+                                        clientKey ? projectLabel : null
+                                      }
+                                      loadOptions={async () =>
+                                        projectOptions.map((p) => ({
+                                          id: p.id,
+                                          label: p.name,
+                                        }))
+                                      }
+                                      loadKey={clientKey ?? ''}
+                                      disabled={isRemoved || !clientKey}
+                                      allowClear
+                                      clearLabel="Clear project"
+                                      placeholder={
+                                        clientKey
+                                          ? 'Search projects…'
+                                          : 'Select a client first'
+                                      }
+                                      aria-label="Project"
+                                      className="min-w-[10rem]"
+                                      onChange={(id, option) => {
+                                        if (!id) {
+                                          updateDraft(draft.rowKey, {
+                                            projectId: null,
+                                            projectName: '',
+                                          });
+                                          return;
+                                        }
+                                        updateDraft(draft.rowKey, {
+                                          projectId: id,
+                                          projectName:
+                                            option?.label ??
+                                            draft.projectName ??
+                                            '',
+                                        });
+                                      }}
+                                    />
+                                  );
+                                })()}
                               </td>
-                              <td className="px-2 py-2">
+                              <td className={cn(cellClass, 'min-w-[6rem]')}>
                                 <CellInput
+                                  className={compactInput}
                                   value={draft.ticketType ?? ''}
                                   disabled={isRemoved}
                                   onChange={(e) =>
@@ -1530,8 +1619,9 @@ export function ImportModal({
                                   }
                                 />
                               </td>
-                              <td className="px-2 py-2">
+                              <td className={cn(cellClass, 'min-w-[6.5rem]')}>
                                 <CellInput
+                                  className={compactInput}
                                   value={draft.ticketStatus ?? ''}
                                   disabled={isRemoved}
                                   onChange={(e) =>
@@ -1541,8 +1631,9 @@ export function ImportModal({
                                   }
                                 />
                               </td>
-                              <td className="px-2 py-2">
+                              <td className={cn(cellClass, 'min-w-[5rem]')}>
                                 <CellInput
+                                  className={compactInput}
                                   value={draft.priority ?? ''}
                                   disabled={isRemoved}
                                   onChange={(e) =>
@@ -1552,8 +1643,9 @@ export function ImportModal({
                                   }
                                 />
                               </td>
-                              <td className="px-2 py-2">
+                              <td className={cn(cellClass, 'min-w-[7rem]')}>
                                 <CellInput
+                                  className={compactInput}
                                   value={draft.groupName ?? ''}
                                   disabled={isRemoved}
                                   onChange={(e) =>
@@ -1563,7 +1655,12 @@ export function ImportModal({
                                   }
                                 />
                               </td>
-                              <td className="px-2 py-2 text-right">
+                              <td
+                                className={cn(
+                                  cellClass,
+                                  'min-w-[7.5rem] text-right',
+                                )}
+                              >
                                 <div className="flex flex-wrap justify-end gap-0.5">
                                   <Button
                                     type="button"
@@ -1578,7 +1675,7 @@ export function ImportModal({
                                   {isRemoved ? (
                                     <Button
                                       type="button"
-                                      variant="ghost"
+                                      variant="secondary"
                                       size="sm"
                                       onClick={() => restoreRow(draft.rowKey)}
                                     >
@@ -1587,7 +1684,7 @@ export function ImportModal({
                                   ) : (
                                     <Button
                                       type="button"
-                                      variant="ghost"
+                                      variant="secondary"
                                       size="sm"
                                       onClick={() => removeRow(draft.rowKey)}
                                     >
@@ -1600,14 +1697,13 @@ export function ImportModal({
                             {expanded ? (
                               <tr
                                 className={cn(
-                                  'border-b border-navy/[0.06] border-l-4',
-                                  statusAccent(status),
-                                  isRemoved && 'opacity-45',
+                                  'group',
+                                  isRemoved && 'opacity-50',
                                 )}
                               >
                                 <td
                                   colSpan={10}
-                                  className="bg-navy/[0.03] px-4 py-3.5"
+                                  className="border-b border-navy/[0.08] bg-[#f7f7f8] px-4 py-3.5"
                                 >
                                   <p className="mb-2.5 text-[11px] font-semibold uppercase tracking-wide text-navy/45">
                                     Extra fields

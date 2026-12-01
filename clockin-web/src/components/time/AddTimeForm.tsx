@@ -5,7 +5,7 @@ import { FormField } from '@/components/common/FormField';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
 import { Select } from '@/components/ui/Select';
-import { toDateParam } from '@/lib/date-range';
+import { formatDisplayDate, toDateParam } from '@/lib/date-range';
 import { suggestNextRange } from '@/lib/day-hour-slots';
 import {
   clockFromWallIso,
@@ -71,6 +71,8 @@ type AddTimeFormProps = {
   existingEntries?: TimeEntry[];
   /** When true, enforce 8h daily limit client-side. */
   dailyHoursCapEnabled?: boolean;
+  /** Dates strictly before this YYYY-MM-DD are locked. */
+  timesheetLockBefore?: string | null;
   submitLabel?: string;
   /** Hide Cancel (inline strip on timesheet). */
   hideCancel?: boolean;
@@ -108,11 +110,13 @@ export function AddTimeForm({
   initialEntry = null,
   existingEntries = [],
   dailyHoursCapEnabled = false,
+  timesheetLockBefore = null,
   submitLabel = 'Save entry',
   hideCancel = false,
   onSubmit,
   onCancel,
 }: AddTimeFormProps) {
+  const lockBefore = timesheetLockBefore?.slice(0, 10) || null;
   const firstLine = initialEntry?.timeLines?.[0];
 
   const [clientId, setClientId] = useState(defaultClientId);
@@ -280,6 +284,12 @@ export function AddTimeForm({
       setError('Cannot log time for a future date.');
       return;
     }
+    if (lockBefore && entryDate < lockBefore) {
+      setError(
+        `Dates before ${formatDisplayDate(lockBefore)} are locked by organisation settings.`,
+      );
+      return;
+    }
 
     const mins = Math.max(
       1,
@@ -418,6 +428,7 @@ export function AddTimeForm({
             id="add-time-date"
             type="date"
             value={entryDate}
+            min={lockBefore ?? undefined}
             max={toDateParam(new Date())}
             onChange={(e) => setEntryDate(e.target.value)}
             disabled={submitting}

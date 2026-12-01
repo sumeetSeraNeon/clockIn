@@ -119,7 +119,7 @@ const MONTH_SHORT = [
   'Dec',
 ] as const;
 
-/** User-facing label: `04-Nov-2026` from YYYY-MM-DD or Date. */
+/** User-facing label: `25 Nov 2026` from YYYY-MM-DD or Date. */
 export function formatDisplayDate(value: string | Date): string {
   const key =
     typeof value === 'string' ? value.slice(0, 10) : toDateParam(value);
@@ -127,10 +127,10 @@ export function formatDisplayDate(value: string | Date): string {
   const y = d.getFullYear();
   const mon = MONTH_SHORT[d.getMonth()] ?? 'Jan';
   const day = String(d.getDate()).padStart(2, '0');
-  return `${day}-${mon}-${y}`;
+  return `${day} ${mon} ${y}`;
 }
 
-/** Single day or `04-Nov-2026 – 19-Nov-2026`. */
+/** Single day or `25 Nov 2026 – 19 Nov 2026`. */
 export function formatDisplayDateRange(
   from: string | Date,
   to?: string | Date | null,

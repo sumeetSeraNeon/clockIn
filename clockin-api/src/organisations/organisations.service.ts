@@ -30,12 +30,18 @@ export class OrganisationsService {
         managersCanSeeMargin: true,
         timersEnabled: true,
         dailyHoursCapEnabled: true,
+        timesheetLockBefore: true,
       },
     });
     if (!org) {
       throw new NotFoundException('Organisation not found');
     }
-    return org;
+    return {
+      ...org,
+      timesheetLockBefore: org.timesheetLockBefore
+        ? org.timesheetLockBefore.toISOString().slice(0, 10)
+        : null,
+    };
   }
 
   /**
@@ -71,6 +77,15 @@ export class OrganisationsService {
           ...(dto.dailyHoursCapEnabled !== undefined
             ? { dailyHoursCapEnabled: dto.dailyHoursCapEnabled }
             : {}),
+          ...(dto.timesheetLockBefore !== undefined
+            ? {
+                timesheetLockBefore:
+                  dto.timesheetLockBefore === null ||
+                  dto.timesheetLockBefore === ''
+                    ? null
+                    : new Date(`${dto.timesheetLockBefore.slice(0, 10)}T00:00:00.000Z`),
+              }
+            : {}),
         },
         select: {
           id: true,
@@ -80,8 +95,16 @@ export class OrganisationsService {
           managersCanSeeMargin: true,
           timersEnabled: true,
           dailyHoursCapEnabled: true,
+          timesheetLockBefore: true,
         },
       });
+
+      const response = {
+        ...updated,
+        timesheetLockBefore: updated.timesheetLockBefore
+          ? updated.timesheetLockBefore.toISOString().slice(0, 10)
+          : null,
+      };
 
       await this.audit.writeAudit({
         organisationId,
@@ -90,10 +113,10 @@ export class OrganisationsService {
         entityId: organisationId,
         action: 'update',
         oldValue: existing,
-        newValue: updated,
+        newValue: response,
       });
 
-      return updated;
+      return response;
     } catch (error) {
       mapPrismaError(error);
     }

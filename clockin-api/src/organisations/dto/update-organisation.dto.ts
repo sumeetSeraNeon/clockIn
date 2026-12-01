@@ -1,9 +1,11 @@
 import {
   IsBoolean,
+  IsDateString,
   IsOptional,
   IsString,
   Length,
   Matches,
+  ValidateIf,
 } from 'class-validator';
 
 export class UpdateOrganisationDto {
@@ -30,4 +32,13 @@ export class UpdateOrganisationDto {
   @IsOptional()
   @IsBoolean()
   dailyHoursCapEnabled?: boolean;
+
+  /**
+   * Org timesheet cutoff (YYYY-MM-DD). Dates strictly before this are locked.
+   * Send null to clear.
+   */
+  @IsOptional()
+  @ValidateIf((_, value) => value !== null)
+  @IsDateString()
+  timesheetLockBefore?: string | null;
 }

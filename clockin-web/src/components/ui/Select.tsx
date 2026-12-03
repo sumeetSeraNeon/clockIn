@@ -1,4 +1,5 @@
 import { SelectHTMLAttributes, forwardRef } from 'react';
+import { ChevronDown } from '@/components/ui/ChevronDown';
 import { cn } from '@/lib/cn';
 
 export type SelectProps = SelectHTMLAttributes<HTMLSelectElement> & {
@@ -6,22 +7,31 @@ export type SelectProps = SelectHTMLAttributes<HTMLSelectElement> & {
 };
 
 export const Select = forwardRef<HTMLSelectElement, SelectProps>(
-  function Select({ className, invalid, children, ...rest }, ref) {
+  function Select({ className, invalid, children, disabled, ...rest }, ref) {
     return (
-      <select
-        ref={ref}
-        className={cn(
-          'w-full rounded-md border bg-transparent px-2.5 py-1.5 text-sm text-navy',
-          'outline-none focus:outline-none focus-visible:outline-none',
-          invalid
-            ? 'border-danger'
-            : 'border-navy/15 focus:border-navy/40',
-          className,
-        )}
-        {...rest}
-      >
-        {children}
-      </select>
+      <div className={cn('relative w-full', className)}>
+        <select
+          ref={ref}
+          disabled={disabled}
+          className={cn(
+            'w-full appearance-none rounded-md border bg-card py-2.5 pl-3.5 pr-9 text-sm text-ink',
+            'outline-none focus:outline-none focus-visible:outline-none',
+            invalid
+              ? 'border-danger'
+              : 'border-border focus:border-border',
+            disabled ? 'cursor-not-allowed opacity-60' : null,
+          )}
+          {...rest}
+        >
+          {children}
+        </select>
+        <span
+          className="pointer-events-none absolute inset-y-0 right-0 flex items-center pr-3"
+          aria-hidden
+        >
+          <ChevronDown />
+        </span>
+      </div>
     );
   },
 );

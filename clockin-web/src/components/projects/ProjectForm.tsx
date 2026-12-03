@@ -239,17 +239,16 @@ export function ProjectForm({
         </FormField>
 
         <FormField
-          label="Owner"
+          label="Project manager"
           htmlFor="project-owner"
-          hint="Optional PM"
-          className="sm:col-span-2"
+          hint="Who approves time for this project"
         >
           <Select
             id="project-owner"
             value={form.ownerId}
             onChange={(e) => setField('ownerId', e.target.value)}
           >
-            <option value="">No owner</option>
+            <option value="">No project manager</option>
             {members.map((m) => (
               <option key={m.id} value={m.id}>
                 {m.user.name || m.user.email}

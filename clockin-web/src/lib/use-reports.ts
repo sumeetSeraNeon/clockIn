@@ -17,10 +17,10 @@ export type ReportFiltersState = {
   dateFrom: string;
   dateTo: string;
   groupBy: ReportGroupBy;
-  clientId: string | 'all';
-  projectId: string | 'all';
-  userId: string | 'all';
-  departmentId: string | 'all';
+  clientIds: string[];
+  projectIds: string[];
+  userIds: string[];
+  departmentIds: string[];
   taskId: string | 'all';
   billable: 'all' | 'true' | 'false';
   /** Budget report: approved | pending | all */
@@ -29,6 +29,17 @@ export type ReportFiltersState = {
   approvalStatus?: 'all' | 'submitted' | 'approved' | 'rejected';
 };
 
+function appendIds(
+  params: URLSearchParams,
+  key: string,
+  ids: string[] | undefined,
+) {
+  if (!ids?.length) return;
+  for (const id of ids) {
+    params.append(key, id);
+  }
+}
+
 function appendCommon(
   params: URLSearchParams,
   filters: ReportFiltersState,
@@ -36,18 +47,20 @@ function appendCommon(
 ) {
   params.set('dateFrom', filters.dateFrom);
   params.set('dateTo', filters.dateTo);
-  if (filters.clientId !== 'all') params.set('clientId', filters.clientId);
-  if (filters.projectId !== 'all') params.set('projectId', filters.projectId);
-  if (filters.userId !== 'all') params.set('userId', filters.userId);
-  if (filters.departmentId !== 'all') {
-    params.set('departmentId', filters.departmentId);
-  }
+  appendIds(params, 'clientIds', filters.clientIds);
+  appendIds(params, 'projectIds', filters.projectIds);
+  appendIds(params, 'userIds', filters.userIds);
+  appendIds(params, 'departmentIds', filters.departmentIds);
   if (opts?.includeTask && filters.taskId !== 'all') {
     params.set('taskId', filters.taskId);
   }
   if (opts?.includeBillable && filters.billable !== 'all') {
     params.set('billable', filters.billable);
   }
+}
+
+function idsKey(ids: string[] | undefined): string {
+  return (ids ?? []).join(',');
 }
 
 export function useReportSummary(filters: ReportFiltersState, enabled: boolean) {
@@ -94,10 +107,10 @@ export function useReportSummary(filters: ReportFiltersState, enabled: boolean) 
     filters.dateFrom,
     filters.dateTo,
     filters.groupBy,
-    filters.clientId,
-    filters.projectId,
-    filters.userId,
-    filters.departmentId,
+    idsKey(filters.clientIds),
+    idsKey(filters.projectIds),
+    idsKey(filters.userIds),
+    idsKey(filters.departmentIds),
     filters.taskId,
     reloadKey,
   ]);
@@ -166,10 +179,10 @@ export function useReportDetailed(
     enabled,
     filters.dateFrom,
     filters.dateTo,
-    filters.clientId,
-    filters.projectId,
-    filters.userId,
-    filters.departmentId,
+    idsKey(filters.clientIds),
+    idsKey(filters.projectIds),
+    idsKey(filters.userIds),
+    idsKey(filters.departmentIds),
     filters.taskId,
     filters.billable,
     page,
@@ -204,12 +217,8 @@ export function useReportBudget(
           dateTo: filters.dateTo,
           entryStatus: filters.entryStatus ?? 'approved',
         });
-        if (filters.projectId !== 'all') {
-          params.set('projectId', filters.projectId);
-        }
-        if (filters.departmentId !== 'all') {
-          params.set('departmentId', filters.departmentId);
-        }
+        appendIds(params, 'projectIds', filters.projectIds);
+        appendIds(params, 'departmentIds', filters.departmentIds);
         const result = await api<BudgetReportResponse>(
           `/reports/budget?${params.toString()}`,
         );
@@ -234,8 +243,8 @@ export function useReportBudget(
     enabled,
     filters.dateFrom,
     filters.dateTo,
-    filters.projectId,
-    filters.departmentId,
+    idsKey(filters.projectIds),
+    idsKey(filters.departmentIds),
     filters.entryStatus,
     reloadKey,
   ]);
@@ -267,15 +276,9 @@ export function useReportApprovals(
           dateTo: filters.dateTo,
           status: filters.approvalStatus ?? 'all',
         });
-        if (filters.projectId !== 'all') {
-          params.set('projectId', filters.projectId);
-        }
-        if (filters.userId !== 'all') {
-          params.set('userId', filters.userId);
-        }
-        if (filters.departmentId !== 'all') {
-          params.set('departmentId', filters.departmentId);
-        }
+        appendIds(params, 'projectIds', filters.projectIds);
+        appendIds(params, 'userIds', filters.userIds);
+        appendIds(params, 'departmentIds', filters.departmentIds);
         const result = await api<ApprovalsReportResponse>(
           `/reports/approvals?${params.toString()}`,
         );
@@ -302,9 +305,9 @@ export function useReportApprovals(
     enabled,
     filters.dateFrom,
     filters.dateTo,
-    filters.projectId,
-    filters.userId,
-    filters.departmentId,
+    idsKey(filters.projectIds),
+    idsKey(filters.userIds),
+    idsKey(filters.departmentIds),
     filters.approvalStatus,
     reloadKey,
   ]);
@@ -435,10 +438,10 @@ export function useReportCr(filters: ReportFiltersState, enabled: boolean) {
     enabled,
     filters.dateFrom,
     filters.dateTo,
-    filters.clientId,
-    filters.projectId,
-    filters.userId,
-    filters.departmentId,
+    idsKey(filters.clientIds),
+    idsKey(filters.projectIds),
+    idsKey(filters.userIds),
+    idsKey(filters.departmentIds),
     reloadKey,
   ]);
 

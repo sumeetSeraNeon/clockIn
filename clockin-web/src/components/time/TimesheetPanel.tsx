@@ -111,7 +111,11 @@ export function TimesheetPanel({
       const isDraft =
         entry.status === 'draft' || entry.status === 'rejected';
 
-      if (!taskId) {
+      const lineProjectId = first?.projectId ?? null;
+      const lineClientId = first?.clientId ?? null;
+
+      // True orphan: no task, project, or client — top-level Unassigned.
+      if (!taskId && !lineProjectId && !lineClientId) {
         if (!unassigned) {
           unassigned = {
             taskId: null,
@@ -127,19 +131,36 @@ export function TimesheetPanel({
         continue;
       }
 
-      let g = byTask.get(taskId);
+      const groupKey = taskId
+        ? taskId
+        : `no-task:${lineProjectId ?? 'none'}:${lineClientId ?? 'none'}`;
+      let g = byTask.get(groupKey);
       if (!g) {
-        const task = tasks.find((t) => t.id === taskId);
-        const projectId = task?.projectId ?? first?.projectId ?? null;
+        const task = taskId ? tasks.find((t) => t.id === taskId) : undefined;
+        const projectId =
+          task?.projectId ?? lineProjectId ?? null;
         const project =
           (projectId ? projectsById.get(projectId) : null) ?? null;
-        const projectName = task?.project?.name || project?.name || 'Project';
-        const clientId =
-          project?.client?.id ?? project?.clientId ?? 'unknown-client';
-        const clientName = project?.client?.name?.trim() || 'Client';
+        const projectName =
+          task?.project?.name || project?.name || (projectId ? 'Project' : 'No project');
+        let clientId =
+          project?.client?.id ??
+          project?.clientId ??
+          lineClientId ??
+          'unknown-client';
+        let clientName = project?.client?.name?.trim() || '';
+        if (!clientName && lineClientId) {
+          const sibling = [...projectsById.values()].find(
+            (p) =>
+              p.clientId === lineClientId || p.client?.id === lineClientId,
+          );
+          clientId = sibling?.client?.id ?? sibling?.clientId ?? clientId;
+          clientName = sibling?.client?.name?.trim() || 'Client';
+        }
+        if (!clientName) clientName = 'Client';
         g = {
           taskId,
-          taskName: task?.name ?? 'Task',
+          taskName: task?.name ?? (taskId ? 'Task' : 'No task'),
           entries: [],
           totalMinutes: 0,
           draftCount: 0,
@@ -148,7 +169,7 @@ export function TimesheetPanel({
           clientName,
           projectName,
         };
-        byTask.set(taskId, g);
+        byTask.set(groupKey, g);
       }
       g.entries.push(entry);
       g.totalMinutes += mins;

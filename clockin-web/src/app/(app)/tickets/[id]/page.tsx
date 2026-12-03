@@ -80,9 +80,9 @@ export default function TicketDetailPage() {
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (opts?: { quiet?: boolean }) => {
     if (!ticketKey) return;
-    setLoading(true);
+    if (!opts?.quiet) setLoading(true);
     setError(null);
     try {
       const detail = await api<Ticket>(
@@ -110,7 +110,7 @@ export default function TicketDetailPage() {
       setTicket(null);
       setError(getErrorMessage(err, 'Could not load ticket'));
     } finally {
-      setLoading(false);
+      if (!opts?.quiet) setLoading(false);
     }
   }, [ticketKey, canViewClients, canEdit]);
 
@@ -144,11 +144,13 @@ export default function TicketDetailPage() {
         },
       );
       toast.success('Ticket updated');
-      await load();
       setTicket((prev) => (prev ? { ...prev, ...updated } : updated));
+      setSubmitting(false);
+      void load({ quiet: true }).catch((err) => {
+        toast.error(getErrorMessage(err, 'Could not refresh ticket'));
+      });
     } catch (err) {
       toast.error(getErrorMessage(err, 'Could not save ticket'));
-    } finally {
       setSubmitting(false);
     }
   }

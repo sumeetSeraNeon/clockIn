@@ -662,7 +662,11 @@ export default function SettingsPage() {
               onSubmit={(e) => void handleSaveOrg(e)}
               className="mt-4 grid gap-4 sm:grid-cols-2"
             >
-              <FormField label="Default currency" htmlFor="org-currency">
+              <FormField
+                label="Default currency"
+                htmlFor="org-currency"
+                className="sm:col-span-2"
+              >
                 <CurrencySelect
                   id="org-currency"
                   value={currency}
@@ -670,7 +674,7 @@ export default function SettingsPage() {
                   disabled={savingOrg}
                 />
               </FormField>
-              <label className="flex cursor-pointer items-start gap-3 text-sm text-ink sm:pt-6">
+              <label className="flex cursor-pointer items-start gap-3 text-sm text-ink sm:col-span-2">
                 <input
                   type="checkbox"
                   className="mt-0.5 h-4 w-4 accent-coral"

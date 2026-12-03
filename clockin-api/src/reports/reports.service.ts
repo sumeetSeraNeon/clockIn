@@ -20,6 +20,7 @@ import {
   ReportDetailedQueryDto,
   ReportSummaryQueryDto,
   ReportUtilisationQueryDto,
+  resolveIds,
 } from './dto/report-query.dto';
 
 type LineForReport = {
@@ -112,16 +113,20 @@ export class ReportsService {
     );
 
     // FINAL FIX 7 — revenue / billable rollups use approved time only
+    const clientIds = resolveIds(query.clientId, query.clientIds);
+    const projectIds = resolveIds(query.projectId, query.projectIds);
+    const departmentIds = resolveIds(query.departmentId, query.departmentIds);
+    const personIds = resolveIds(query.userId, query.userIds);
     const userIds = await this.scopedUserIds(
       organisationId,
-      query.departmentId,
-      query.userId,
+      departmentIds,
+      personIds,
     );
     const lines = await this.fetchLines(organisationId, membership, userId, {
       dateFrom: query.dateFrom,
       dateTo: query.dateTo,
-      clientId: query.clientId,
-      projectId: query.projectId,
+      clientIds,
+      projectIds,
       userIds,
       taskId: query.taskId,
       entryStatus: 'approved',
@@ -134,8 +139,8 @@ export class ReportsService {
       {
         dateFrom: query.dateFrom,
         dateTo: query.dateTo,
-        clientId: query.clientId,
-        projectId: query.projectId,
+        clientIds,
+        projectIds,
         userIds,
         taskId: query.taskId,
       },
@@ -414,10 +419,14 @@ export class ReportsService {
       membership,
     );
 
+    const clientIds = resolveIds(query.clientId, query.clientIds);
+    const projectIds = resolveIds(query.projectId, query.projectIds);
+    const departmentIds = resolveIds(query.departmentId, query.departmentIds);
+    const personIds = resolveIds(query.userId, query.userIds);
     const userIds = await this.scopedUserIds(
       organisationId,
-      query.departmentId,
-      query.userId,
+      departmentIds,
+      personIds,
     );
     const where = await this.lineWhere(
       organisationId,
@@ -426,8 +435,8 @@ export class ReportsService {
       {
         dateFrom: query.dateFrom,
         dateTo: query.dateTo,
-        clientId: query.clientId,
-        projectId: query.projectId,
+        clientIds,
+        projectIds,
         userIds,
         taskId: query.taskId,
         billable: query.billable,
@@ -492,33 +501,42 @@ export class ReportsService {
 
   /**
    * Phase2 FIX3 — budget vs estimate vs actual (+ early-finish under estimate).
+   * Commercial roles also get project value, recognised revenue, cost, remaining £, forecast margin.
    */
   async budget(
     organisationId: string,
     membership: AuthMembership,
-    _userId: string,
+    userId: string,
     query: ReportBudgetQueryDto,
   ) {
     this.assertDateRange(query.dateFrom, query.dateTo);
     const entryStatus = query.entryStatus ?? 'approved';
+    const commercial = await this.resolveCommercial(
+      organisationId,
+      membership,
+    );
 
     const projectVis = await this.visibility.projectWhere(
       organisationId,
       membership,
     );
 
+    const filterProjectIds = resolveIds(query.projectId, query.projectIds);
+    const departmentIds = resolveIds(query.departmentId, query.departmentIds);
+
     const projects = await this.prisma.project.findMany({
       where: {
         organisationId,
         ...projectVis,
         status: { not: 'archived' },
-        ...(query.projectId ? { id: query.projectId } : {}),
+        ...(filterProjectIds ? { id: { in: filterProjectIds } } : {}),
       },
       select: {
         id: true,
         name: true,
         code: true,
         budgetHours: true,
+        budgetValue: true,
         status: true,
         startDate: true,
         endDate: true,
@@ -540,7 +558,7 @@ export class ReportsService {
     const actualByTask = new Map<string, number>();
     const departmentUserIds = await this.scopedUserIds(
       organisationId,
-      query.departmentId,
+      departmentIds,
     );
 
     if (projectIds.length > 0) {
@@ -592,9 +610,69 @@ export class ReportsService {
       }
     }
 
+    const revenueByProject = new Map<string, Prisma.Decimal>();
+    const costByProject = new Map<string, Prisma.Decimal>();
+    let moneyCurrency: string | null = null;
+
+    if (commercial && projectIds.length > 0) {
+      const moneyLines = await this.fetchLines(
+        organisationId,
+        membership,
+        userId,
+        {
+          dateFrom: query.dateFrom,
+          dateTo: query.dateTo,
+          projectIds,
+          userIds: departmentUserIds,
+          entryStatus,
+        },
+      );
+      for (const raw of moneyLines) {
+        const line = this.normalizeLine(raw);
+        const pid = line.resolvedProjectId;
+        if (!pid || !projectIds.includes(pid)) continue;
+
+        if (line.billable) {
+          const rev = await this.lineRevenue(organisationId, line);
+          if (rev) {
+            revenueByProject.set(
+              pid,
+              (revenueByProject.get(pid) ?? new Prisma.Decimal(0)).add(
+                rev.amount,
+              ),
+            );
+            moneyCurrency = moneyCurrency ?? rev.currency;
+          }
+        }
+        const cost = await this.lineCost(organisationId, line);
+        if (cost) {
+          costByProject.set(
+            pid,
+            (costByProject.get(pid) ?? new Prisma.Decimal(0)).add(cost.amount),
+          );
+          moneyCurrency = moneyCurrency ?? cost.currency;
+        }
+      }
+    }
+
+    if (commercial && !moneyCurrency) {
+      const org = await this.prisma.organisation.findUnique({
+        where: { id: organisationId },
+        select: { currency: true },
+      });
+      moneyCurrency = org?.currency ?? 'GBP';
+    }
+
+    const moneyOrNull = (n: Prisma.Decimal | number | null) =>
+      commercial && n != null ? Number(n).toFixed(2) : null;
+
     const projectRows = projects.map((project) => {
       const budgetHours =
         project.budgetHours != null ? Number(project.budgetHours) : null;
+      const budgetValue =
+        commercial && project.budgetValue != null
+          ? Number(project.budgetValue)
+          : null;
       const estimatedHours = project.tasks.reduce(
         (sum, t) =>
           sum + (t.estimatedHours != null ? Number(t.estimatedHours) : 0),
@@ -606,6 +684,29 @@ export class ReportsService {
         budgetHours != null && estimatedHours > budgetHours + 1e-9;
       const overBudgetActual =
         budgetHours != null && actualHours > budgetHours + 1e-9;
+
+      const recognised =
+        commercial && revenueByProject.has(project.id)
+          ? Number(revenueByProject.get(project.id)!)
+          : commercial
+            ? 0
+            : null;
+      const resourceCost =
+        commercial && costByProject.has(project.id)
+          ? Number(costByProject.get(project.id)!)
+          : commercial
+            ? 0
+            : null;
+      const remainingBudgetValue =
+        budgetValue != null && recognised != null
+          ? budgetValue - recognised
+          : null;
+      const forecastMargin =
+        budgetValue != null && resourceCost != null
+          ? budgetValue - resourceCost
+          : recognised != null && resourceCost != null
+            ? recognised - resourceCost
+            : null;
 
       const tasks = project.tasks.map((task) => {
         const estimate =
@@ -661,6 +762,12 @@ export class ReportsService {
           endDate: project.endDate,
           asOf: new Date(query.dateTo),
         }),
+        budgetValue: moneyOrNull(budgetValue),
+        recognisedRevenue: moneyOrNull(recognised),
+        resourceCost: moneyOrNull(resourceCost),
+        remainingBudgetValue: moneyOrNull(remainingBudgetValue),
+        forecastMargin: moneyOrNull(forecastMargin),
+        currency: commercial ? moneyCurrency : null,
         tasks,
       };
     });
@@ -669,6 +776,7 @@ export class ReportsService {
       dateFrom: query.dateFrom,
       dateTo: query.dateTo,
       entryStatus,
+      commercial,
       projects: projectRows,
     };
   }
@@ -886,20 +994,30 @@ export class ReportsService {
     );
     const rangeStart = new Date(`${query.dateFrom}T00:00:00.000Z`);
     const rangeEnd = new Date(`${query.dateTo}T23:59:59.999Z`);
-    const asOf = rangeEnd;
+    const orgTz = await this.prisma.organisation.findUnique({
+      where: { id: organisationId },
+      select: { timezone: true },
+    });
+    const asOf = new Date();
+    const timeZone = orgTz?.timezone?.trim() || 'UTC';
 
     const ticketVis = await this.visibility.ticketWhere(
       organisationId,
       membership,
     );
+    const clientIds = resolveIds(query.clientId, query.clientIds);
+    const projectIds = resolveIds(query.projectId, query.projectIds);
+    const departmentIds = resolveIds(query.departmentId, query.departmentIds);
+    const personIds = resolveIds(query.userId, query.userIds);
+
     const tickets = await this.prisma.ticket.findMany({
       where: {
         organisationId,
         ticketType: 'change_request',
         ...ticketVis,
-        ...(query.clientId ? { clientId: query.clientId } : {}),
-        ...(query.projectId ? { projectId: query.projectId } : {}),
-        ...(query.departmentId ? { departmentId: query.departmentId } : {}),
+        ...(clientIds ? { clientId: { in: clientIds } } : {}),
+        ...(projectIds ? { projectId: { in: projectIds } } : {}),
+        ...(departmentIds ? { departmentId: { in: departmentIds } } : {}),
       },
       select: {
         id: true,
@@ -974,10 +1092,7 @@ export class ReportsService {
     };
     for (const t of stillOpen) {
       const opened = t.openedAt ?? t.createdAt;
-      const ageDays = Math.max(
-        0,
-        Math.floor((asOf.getTime() - opened.getTime()) / 86_400_000),
-      );
+      const ageDays = this.calendarAgeDays(opened, asOf, timeZone);
       const bucket =
         ageDays <= 30
           ? '0_30'
@@ -1000,14 +1115,14 @@ export class ReportsService {
     // Person filter scopes time only; department already applied on tickets for KPIs.
     const timeUserIds = await this.scopedUserIds(
       organisationId,
-      query.departmentId,
-      query.userId,
+      departmentIds,
+      personIds,
     );
     const lines = await this.fetchLines(organisationId, membership, userId, {
       dateFrom: query.dateFrom,
       dateTo: query.dateTo,
-      clientId: query.clientId,
-      projectId: query.projectId,
+      clientIds,
+      projectIds,
       userIds: timeUserIds,
       ticketType: 'change_request',
       entryStatus: 'approved',
@@ -1120,10 +1235,7 @@ export class ReportsService {
       .filter((t): t is NonNullable<typeof t> => Boolean(t))
       .map((t) => {
         const opened = t.openedAt ?? t.createdAt;
-        const ageDays = Math.max(
-          0,
-          Math.floor((asOf.getTime() - opened.getTime()) / 86_400_000),
-        );
+        const ageDays = this.calendarAgeDays(opened, asOf, timeZone);
         const approvedMinutes = minutesByTicket.get(t.id) ?? 0;
         const cost =
           commercial && costByTicket.has(t.id)
@@ -1245,16 +1357,19 @@ export class ReportsService {
     const visibleProjectIds = new Set(visibleProjects.map((p) => p.id));
     const canSeeAllProjects = Object.keys(projectVis).length === 0;
 
+    const filterProjectIds = resolveIds(query.projectId, query.projectIds);
+    const departmentIds = resolveIds(query.departmentId, query.departmentIds);
+    const personIds = resolveIds(query.userId, query.userIds);
     const approvalUserIds = await this.scopedUserIds(
       organisationId,
-      query.departmentId,
-      query.userId,
+      departmentIds,
+      personIds,
     );
     const slices = await this.prisma.timesheetPeriodSlice.findMany({
       where: {
         organisationId,
         ...(statusFilter !== 'all' ? { status: statusFilter } : {}),
-        ...(query.projectId ? { projectId: query.projectId } : {}),
+        ...(filterProjectIds ? { projectId: { in: filterProjectIds } } : {}),
         timesheetPeriod: {
           organisationId,
           ...(approvalUserIds ? { userId: { in: approvalUserIds } } : {}),
@@ -1364,21 +1479,23 @@ export class ReportsService {
   }
 
   /**
-   * When a department is selected, limit report rows to its active people.
-   * An explicit person filter is intersected with that set.
+   * When departments are selected, limit report rows to the union of their
+   * active people. An explicit person filter is intersected with that set.
    */
   private async scopedUserIds(
     organisationId: string,
-    departmentId?: string,
-    userId?: string,
+    departmentIds?: string[],
+    userIds?: string[],
   ): Promise<string[] | undefined> {
-    if (!departmentId) return userId ? [userId] : undefined;
-    const ids = await this.departments.userIdsInDepartment(
+    const people = userIds?.length ? userIds : undefined;
+    if (!departmentIds?.length) return people;
+    const ids = await this.departments.userIdsInDepartments(
       organisationId,
-      departmentId,
+      departmentIds,
     );
-    if (!userId) return ids;
-    return ids.includes(userId) ? [userId] : [];
+    if (!people) return ids;
+    const allowed = new Set(ids);
+    return people.filter((id) => allowed.has(id));
   }
 
   private async fetchLines(
@@ -1388,8 +1505,8 @@ export class ReportsService {
     filters: {
       dateFrom: string;
       dateTo: string;
-      clientId?: string;
-      projectId?: string;
+      clientIds?: string[];
+      projectIds?: string[];
       userId?: string;
       userIds?: string[];
       taskId?: string;
@@ -1423,8 +1540,8 @@ export class ReportsService {
     filters: {
       dateFrom: string;
       dateTo: string;
-      clientId?: string;
-      projectId?: string;
+      clientIds?: string[];
+      projectIds?: string[];
       userId?: string;
       userIds?: string[];
       taskId?: string;
@@ -1455,8 +1572,12 @@ export class ReportsService {
       AND: [
         visibilityWhere,
         {
-          ...(filters.clientId ? { clientId: filters.clientId } : {}),
-          ...(filters.projectId ? { projectId: filters.projectId } : {}),
+          ...(filters.clientIds?.length
+            ? { clientId: { in: filters.clientIds } }
+            : {}),
+          ...(filters.projectIds?.length
+            ? { projectId: { in: filters.projectIds } }
+            : {}),
           ...(filters.taskId ? { taskId: filters.taskId } : {}),
           ...(filters.ticketType ? { ticketType: filters.ticketType } : {}),
           ...(filters.ticketIds
@@ -1483,7 +1604,10 @@ export class ReportsService {
     };
   }
 
-  /** Unapproved minutes in range (not counted toward revenue). */
+  /**
+   * Submitted minutes awaiting approval (matches Approvals queue).
+   * Drafts/rejected are excluded — they are not in the queue.
+   */
   private async sumPendingMinutes(
     organisationId: string,
     membership: AuthMembership,
@@ -1491,21 +1615,26 @@ export class ReportsService {
     filters: {
       dateFrom: string;
       dateTo: string;
-      clientId?: string;
-      projectId?: string;
+      clientIds?: string[];
+      projectIds?: string[];
       userId?: string;
       userIds?: string[];
       taskId?: string;
     },
   ): Promise<{ durationMinutes: number; billableMinutes: number }> {
-    const where = await this.lineWhere(organisationId, membership, userId, {
+    const base = await this.lineWhere(organisationId, membership, userId, {
       ...filters,
-      entryStatus: 'pending',
+      entryStatus: 'all',
     });
 
     try {
       const lines = await this.prisma.timeLine.findMany({
-        where,
+        where: {
+          AND: [
+            base,
+            { timeEntry: { status: 'submitted' } },
+          ],
+        },
         select: { durationMinutes: true, billable: true },
       });
       let durationMinutes = 0;
@@ -1825,6 +1954,36 @@ export class ReportsService {
       scope: lookup.matchedScope,
       currency: lookup.currency,
     };
+  }
+
+  /** Whole calendar days between two instants in an IANA timezone (0 = today). */
+  private calendarAgeDays(
+    opened: Date,
+    asOf: Date,
+    timeZone: string,
+  ): number {
+    const ymd = (d: Date) => {
+      try {
+        return new Intl.DateTimeFormat('en-CA', {
+          timeZone,
+          year: 'numeric',
+          month: '2-digit',
+          day: '2-digit',
+        }).format(d);
+      } catch {
+        return new Intl.DateTimeFormat('en-CA', {
+          timeZone: 'UTC',
+          year: 'numeric',
+          month: '2-digit',
+          day: '2-digit',
+        }).format(d);
+      }
+    };
+    const openParts = ymd(opened).split('-').map(Number);
+    const asOfParts = ymd(asOf).split('-').map(Number);
+    const openUtc = Date.UTC(openParts[0]!, openParts[1]! - 1, openParts[2]!);
+    const asOfUtc = Date.UTC(asOfParts[0]!, asOfParts[1]! - 1, asOfParts[2]!);
+    return Math.max(0, Math.floor((asOfUtc - openUtc) / 86_400_000));
   }
 
   /**

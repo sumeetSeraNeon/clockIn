@@ -400,10 +400,20 @@ export class DepartmentsService {
     if (!department) {
       throw new NotFoundException('Department not found');
     }
+    return this.userIdsInDepartments(organisationId, [departmentId]);
+  }
+
+  /** Union of active member user ids across the given active departments. */
+  async userIdsInDepartments(
+    organisationId: string,
+    departmentIds: string[],
+  ): Promise<string[]> {
+    if (departmentIds.length === 0) return [];
     const rows = await this.prisma.departmentMember.findMany({
       where: {
         organisationId,
-        departmentId,
+        departmentId: { in: departmentIds },
+        department: { organisationId, status: 'active' },
         membership: { organisationId, status: 'active' },
       },
       select: { membership: { select: { userId: true } } },

@@ -148,6 +148,143 @@ function RankList({ rows }: { rows: RankRow[] }) {
   );
 }
 
+function BillableBreakdownSection({
+  projectBillableRows,
+  taskBillableRows,
+}: {
+  projectBillableRows: ReportSummaryGroup[];
+  taskBillableRows: ReportSummaryGroup[];
+}) {
+  const [open, setOpen] = useState(false);
+
+  return (
+    <section className="rounded-lg border border-border/80 bg-card px-5 py-5 sm:px-6 sm:py-6">
+      <button
+        type="button"
+        className="flex w-full items-start justify-between gap-3 text-left"
+        aria-expanded={open}
+        onClick={() => setOpen((prev) => !prev)}
+      >
+        <div>
+          <h2 className="text-base font-semibold tracking-tight text-ink">
+            Billable
+          </h2>
+          <p className="mt-1 text-sm text-slate">
+            Approved billable vs non-billable by project and task.
+          </p>
+        </div>
+        <span className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md px-2 text-sm font-medium text-navy">
+          {open ? 'Hide details' : 'Show details'}
+          <span className="text-base leading-none" aria-hidden>
+            {open ? '▾' : '▸'}
+          </span>
+        </span>
+      </button>
+
+      {open ? (
+        <div className="mt-4 space-y-4">
+          {projectBillableRows.length > 0 ? (
+            <div>
+              <h3 className="text-xs font-medium uppercase tracking-wide text-slate">
+                By project
+              </h3>
+              <div className="mt-2 overflow-x-auto">
+                <table className="w-full min-w-[32rem] table-fixed text-sm">
+                  <thead>
+                    <tr className="border-b border-border/60 text-xs uppercase tracking-wide text-slate">
+                      <th className="px-3 py-2 text-left font-medium">
+                        Project
+                      </th>
+                      <th className="px-3 py-2 text-right font-medium">
+                        Billable
+                      </th>
+                      <th className="px-3 py-2 text-right font-medium">
+                        Non-billable
+                      </th>
+                      <th className="px-3 py-2 text-right font-medium">Total</th>
+                      <th className="px-3 py-2 text-right font-medium">
+                        Billable %
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border/50">
+                    {projectBillableRows.map((g) => (
+                      <tr key={g.key}>
+                        <td className="px-3 py-2 text-left font-medium text-ink">
+                          {g.label || 'Unassigned'}
+                        </td>
+                        <td className="px-3 py-2 text-right tabular-nums text-coral">
+                          {formatHoursMinutes(g.billableMinutes)}
+                        </td>
+                        <td className="px-3 py-2 text-right tabular-nums text-navy">
+                          {formatHoursMinutes(g.nonBillableMinutes)}
+                        </td>
+                        <td className="px-3 py-2 text-right tabular-nums text-ink">
+                          {formatHoursMinutes(g.durationMinutes)}
+                        </td>
+                        <td className="px-3 py-2 text-right tabular-nums text-slate">
+                          {billablePct(g.billableMinutes, g.durationMinutes)}%
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          ) : null}
+          {taskBillableRows.length > 0 ? (
+            <div>
+              <h3 className="text-xs font-medium uppercase tracking-wide text-slate">
+                By task
+              </h3>
+              <div className="mt-2 overflow-x-auto">
+                <table className="w-full min-w-[32rem] table-fixed text-sm">
+                  <thead>
+                    <tr className="border-b border-border/60 text-xs uppercase tracking-wide text-slate">
+                      <th className="px-3 py-2 text-left font-medium">Task</th>
+                      <th className="px-3 py-2 text-right font-medium">
+                        Billable
+                      </th>
+                      <th className="px-3 py-2 text-right font-medium">
+                        Non-billable
+                      </th>
+                      <th className="px-3 py-2 text-right font-medium">Total</th>
+                      <th className="px-3 py-2 text-right font-medium">
+                        Billable %
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border/50">
+                    {taskBillableRows.map((g) => (
+                      <tr key={g.key}>
+                        <td className="px-3 py-2 text-left font-medium text-ink">
+                          {g.label || 'Unassigned'}
+                        </td>
+                        <td className="px-3 py-2 text-right tabular-nums text-coral">
+                          {formatHoursMinutes(g.billableMinutes)}
+                        </td>
+                        <td className="px-3 py-2 text-right tabular-nums text-navy">
+                          {formatHoursMinutes(g.nonBillableMinutes)}
+                        </td>
+                        <td className="px-3 py-2 text-right tabular-nums text-ink">
+                          {formatHoursMinutes(g.durationMinutes)}
+                        </td>
+                        <td className="px-3 py-2 text-right tabular-nums text-slate">
+                          {billablePct(g.billableMinutes, g.durationMinutes)}%
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
 export function ReportSummaryPanel({
   report,
   projectGroups = [],
@@ -199,11 +336,17 @@ export function ReportSummaryPanel({
       [...groups]
         .sort((a, b) => b.durationMinutes - a.durationMinutes)
         .slice(0, 12)
-        .map((g) => ({
-          name: (g.label || 'Unassigned').slice(0, 22),
-          Billable: Number((g.billableMinutes / 60).toFixed(2)),
-          'Non-billable': Number((g.nonBillableMinutes / 60).toFixed(2)),
-        })),
+        .map((g) => {
+          const full = g.label || 'Unassigned';
+          const name =
+            full.length > 20 ? `${full.slice(0, 19)}…` : full;
+          return {
+            name,
+            fullName: full,
+            Billable: Number((g.billableMinutes / 60).toFixed(2)),
+            'Non-billable': Number((g.nonBillableMinutes / 60).toFixed(2)),
+          };
+        }),
     [groups],
   );
 
@@ -409,12 +552,11 @@ export function ReportSummaryPanel({
       {pendingMinutes > 0 ? (
         <p className="rounded-lg border border-border/80 bg-paper px-4 py-3 text-sm text-ink">
           <span className="font-medium">
-            {formatHoursMinutes(pendingMinutes)} pending
+            {formatHoursMinutes(pendingMinutes)} awaiting approval
           </span>
           {totals.pendingBillableMinutes
             ? ` (${formatHoursMinutes(totals.pendingBillableMinutes)} billable)`
-            : ''}{' '}
-          not yet approved
+            : ''}
           {commercial ? ' — excluded from revenue until approved.' : '.'}
         </p>
       ) : null}
@@ -580,8 +722,8 @@ export function ReportSummaryPanel({
         </div>
       </section>
 
-      <div className="grid gap-6 lg:grid-cols-2">
-        <section className="rounded-lg border border-border/80 bg-card px-5 py-5">
+      <div className="grid gap-6 lg:grid-cols-5">
+        <section className="rounded-lg border border-border/80 bg-card px-5 py-5 lg:col-span-2">
           <div className="flex items-center gap-2">
             <h2 className="text-base font-semibold tracking-tight text-ink">
               Billable mix
@@ -628,7 +770,7 @@ export function ReportSummaryPanel({
           )}
         </section>
 
-        <section className="rounded-lg border border-border/80 bg-card px-5 py-5">
+        <section className="rounded-lg border border-border/80 bg-card px-5 py-5 lg:col-span-3">
           <div className="flex items-center gap-2">
             <h2 className="text-base font-semibold tracking-tight text-ink">
               Hours by {groupBy}
@@ -663,7 +805,7 @@ export function ReportSummaryPanel({
                 indexBy="name"
                 layout="horizontal"
                 groupMode="stacked"
-                margin={{ top: 4, right: 16, bottom: 40, left: 100 }}
+                margin={{ top: 4, right: 16, bottom: 40, left: 140 }}
                 padding={0.28}
                 colors={[CHART_COLORS.coral, CHART_COLORS.navy]}
                 borderRadius={2}
@@ -693,9 +835,13 @@ export function ReportSummaryPanel({
                   const nonBillable = Number(data['Non-billable'] ?? 0);
                   const total = billable + nonBillable;
                   const active = String(id);
+                  const title =
+                    typeof data.fullName === 'string' && data.fullName
+                      ? data.fullName
+                      : String(indexValue);
                   return (
                     <div className="min-w-[12.5rem] rounded-lg border border-border bg-white px-3 py-2.5 text-sm shadow-[0_4px_16px_rgba(20,20,43,0.12)]">
-                      <div className="font-semibold text-navy">{indexValue}</div>
+                      <div className="font-semibold text-navy">{title}</div>
                       <dl className="mt-2 space-y-1 text-xs">
                         <div className="flex items-center justify-between gap-6">
                           <dt
@@ -754,112 +900,10 @@ export function ReportSummaryPanel({
       </div>
 
       {(projectBillableRows.length > 0 || taskBillableRows.length > 0) && (
-        <section className="space-y-4 rounded-lg border border-border/80 bg-card px-5 py-5 sm:px-6 sm:py-6">
-          <div>
-            <h2 className="text-base font-semibold tracking-tight text-ink">
-              Billable
-            </h2>
-            <p className="mt-1 text-sm text-slate">
-              Approved billable vs non-billable by project and task.
-            </p>
-          </div>
-          {projectBillableRows.length > 0 ? (
-            <div>
-              <h3 className="text-xs font-medium uppercase tracking-wide text-slate">
-                By project
-              </h3>
-              <div className="mt-2 overflow-x-auto">
-                <table className="w-full min-w-[32rem] table-fixed text-sm">
-                  <thead>
-                    <tr className="border-b border-border/60 text-xs uppercase tracking-wide text-slate">
-                      <th className="px-3 py-2 text-left font-medium">
-                        Project
-                      </th>
-                      <th className="px-3 py-2 text-right font-medium">
-                        Billable
-                      </th>
-                      <th className="px-3 py-2 text-right font-medium">
-                        Non-billable
-                      </th>
-                      <th className="px-3 py-2 text-right font-medium">Total</th>
-                      <th className="px-3 py-2 text-right font-medium">
-                        Billable %
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-border/50">
-                    {projectBillableRows.map((g) => (
-                      <tr key={g.key}>
-                        <td className="px-3 py-2 text-left font-medium text-ink">
-                          {g.label || 'Unassigned'}
-                        </td>
-                        <td className="px-3 py-2 text-right tabular-nums text-coral">
-                          {formatHoursMinutes(g.billableMinutes)}
-                        </td>
-                        <td className="px-3 py-2 text-right tabular-nums text-navy">
-                          {formatHoursMinutes(g.nonBillableMinutes)}
-                        </td>
-                        <td className="px-3 py-2 text-right tabular-nums text-ink">
-                          {formatHoursMinutes(g.durationMinutes)}
-                        </td>
-                        <td className="px-3 py-2 text-right tabular-nums text-slate">
-                          {billablePct(g.billableMinutes, g.durationMinutes)}%
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          ) : null}
-          {taskBillableRows.length > 0 ? (
-            <div>
-              <h3 className="text-xs font-medium uppercase tracking-wide text-slate">
-                By task
-              </h3>
-              <div className="mt-2 overflow-x-auto">
-                <table className="w-full min-w-[32rem] table-fixed text-sm">
-                  <thead>
-                    <tr className="border-b border-border/60 text-xs uppercase tracking-wide text-slate">
-                      <th className="px-3 py-2 text-left font-medium">Task</th>
-                      <th className="px-3 py-2 text-right font-medium">
-                        Billable
-                      </th>
-                      <th className="px-3 py-2 text-right font-medium">
-                        Non-billable
-                      </th>
-                      <th className="px-3 py-2 text-right font-medium">Total</th>
-                      <th className="px-3 py-2 text-right font-medium">
-                        Billable %
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-border/50">
-                    {taskBillableRows.map((g) => (
-                      <tr key={g.key}>
-                        <td className="px-3 py-2 text-left font-medium text-ink">
-                          {g.label || 'Unassigned'}
-                        </td>
-                        <td className="px-3 py-2 text-right tabular-nums text-coral">
-                          {formatHoursMinutes(g.billableMinutes)}
-                        </td>
-                        <td className="px-3 py-2 text-right tabular-nums text-navy">
-                          {formatHoursMinutes(g.nonBillableMinutes)}
-                        </td>
-                        <td className="px-3 py-2 text-right tabular-nums text-ink">
-                          {formatHoursMinutes(g.durationMinutes)}
-                        </td>
-                        <td className="px-3 py-2 text-right tabular-nums text-slate">
-                          {billablePct(g.billableMinutes, g.durationMinutes)}%
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          ) : null}
-        </section>
+        <BillableBreakdownSection
+          projectBillableRows={projectBillableRows}
+          taskBillableRows={taskBillableRows}
+        />
       )}
 
       {commercial && clientProfitRows.length > 0 ? (

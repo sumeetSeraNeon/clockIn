@@ -258,7 +258,7 @@ export function ProjectTeamPanel({
           return (
             <span className="capitalize text-slate">
               {row.roleOnProject}
-              {isOwner ? ' · manager' : ''}
+              {isOwner ? ' · project manager' : ''}
             </span>
           );
         },

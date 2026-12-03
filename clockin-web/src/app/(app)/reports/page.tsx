@@ -15,11 +15,17 @@ import { Pagination } from '@/components/common/Pagination';
 import { ListSkeleton } from '@/components/common/Skeleton';
 import { useToast } from '@/components/common/Toast';
 import { Button } from '@/components/ui/Button';
+import { FilterMultiSelect } from '@/components/ui/FilterMultiSelect';
 import { Input } from '@/components/ui/Input';
 import { Select } from '@/components/ui/Select';
 import { api } from '@/lib/api-client';
 import { cn } from '@/lib/cn';
-import { toDateParam, weekRange } from '@/lib/date-range';
+import {
+  rangeForPreset,
+  toDateParam,
+  weekRange,
+  type DatePreset,
+} from '@/lib/date-range';
 import { downloadCsv } from '@/lib/download-csv';
 import {
   useReportApprovals,
@@ -51,16 +57,32 @@ type Tab =
   | 'approvals'
   | 'cr';
 
+const GROUP_BY_OPTIONS: { value: ReportGroupBy; label: string }[] = [
+  { value: 'project', label: 'Project' },
+  { value: 'client', label: 'Client' },
+  { value: 'user', label: 'Person' },
+  { value: 'department', label: 'Department' },
+];
+
+function coerceGroupBy(value: ReportGroupBy): ReportGroupBy {
+  return GROUP_BY_OPTIONS.some((o) => o.value === value) ? value : 'project';
+}
+
+/** Utilisation (singular API) only applies a filter when exactly one id is selected. */
+function singleOrAll(ids: string[]): string | 'all' {
+  return ids.length === 1 ? ids[0]! : 'all';
+}
+
 function defaultFilters(): ReportFiltersState {
   const { from, to } = weekRange();
   return {
     dateFrom: toDateParam(from),
     dateTo: toDateParam(to),
     groupBy: 'project',
-    clientId: 'all',
-    projectId: 'all',
-    userId: 'all',
-    departmentId: 'all',
+    clientIds: [],
+    projectIds: [],
+    userIds: [],
+    departmentIds: [],
     taskId: 'all',
     billable: 'all',
     entryStatus: 'approved',
@@ -88,6 +110,7 @@ export default function ReportsPage() {
 
   const [tab, setTab] = useState<Tab>('summary');
   const [filters, setFilters] = useState<ReportFiltersState>(defaultFilters);
+  const [datePreset, setDatePreset] = useState<DatePreset>('this_week');
   const [utilFilters, setUtilFilters] = useState<UtilisationFiltersState>({
     yearMonth: currentYearMonth(),
     departmentId: 'all',
@@ -132,11 +155,11 @@ export default function ReportsPage() {
   const summaryUtilisation = useReportUtilisation(
     {
       yearMonth: summaryUtilYearMonth,
-      departmentId: filters.departmentId,
-      userId: filters.userId,
+      departmentId: singleOrAll(filters.departmentIds),
+      userId: singleOrAll(filters.userIds),
       managerId: 'all',
-      clientId: filters.clientId,
-      projectId: filters.projectId,
+      clientId: singleOrAll(filters.clientIds),
+      projectId: singleOrAll(filters.projectIds),
     },
     canView && tab === 'summary',
   );
@@ -223,8 +246,55 @@ export default function ReportsPage() {
 
   function patchFilters(patch: Partial<ReportFiltersState>) {
     setPage(1);
-    setFilters((prev) => ({ ...prev, ...patch }));
+    setFilters((prev) => {
+      const next = { ...prev, ...patch };
+      if (patch.groupBy) next.groupBy = coerceGroupBy(patch.groupBy);
+      return next;
+    });
   }
+
+  function applyDatePreset(preset: DatePreset) {
+    setDatePreset(preset);
+    if (preset === 'custom') return;
+    const { from, to } = rangeForPreset(preset);
+    patchFilters({
+      dateFrom: toDateParam(from),
+      dateTo: toDateParam(to),
+    });
+  }
+
+  const clientOptions = useMemo(
+    () => clients.map((c) => ({ value: c.id, label: c.name })),
+    [clients],
+  );
+
+  const projectOptions = useMemo(() => {
+    const scoped =
+      filters.clientIds.length > 0
+        ? projects.filter((p) => filters.clientIds.includes(p.clientId))
+        : projects;
+    return scoped.map((p) => ({ value: p.id, label: p.name }));
+  }, [projects, filters.clientIds]);
+
+  const departmentOptions = useMemo(
+    () => departments.map((d) => ({ value: d.id, label: d.name })),
+    [departments],
+  );
+
+  const personOptions = useMemo(() => {
+    const scoped =
+      filters.departmentIds.length > 0
+        ? members.filter((m) =>
+            (m.departments ?? []).some((d) =>
+              filters.departmentIds.includes(d.id),
+            ),
+          )
+        : members;
+    return scoped.map((m) => ({
+      value: m.userId,
+      label: m.user.name || m.user.email,
+    }));
+  }, [members, filters.departmentIds]);
 
   function handleExportCsv() {
     if (tab === 'cr') {
@@ -299,6 +369,16 @@ export default function ReportsPage() {
           endDate: row.endDate,
           overBudgetActual: row.overBudgetActual,
           entryStatus: budget.data!.entryStatus,
+          ...(budget.data!.commercial
+            ? {
+                budgetValue: row.budgetValue,
+                recognisedRevenue: row.recognisedRevenue,
+                resourceCost: row.resourceCost,
+                remainingBudgetValue: row.remainingBudgetValue,
+                forecastMargin: row.forecastMargin,
+                currency: row.currency,
+              }
+            : {}),
         })),
       );
       toast.success('CSV downloaded');
@@ -434,22 +514,20 @@ export default function ReportsPage() {
         ))}
       </div>
 
-      <div className="flex flex-wrap items-end gap-3 rounded-lg border border-border/80 bg-card px-4 py-4 sm:px-5">
+      <div className="space-y-3 rounded-lg border border-border/80 bg-card px-4 py-4 sm:px-5">
         {tab === 'utilisation' ? (
-          <>
+          <div className="grid grid-cols-1 items-end gap-3 sm:grid-cols-2 lg:grid-cols-4">
             <label className="flex flex-col gap-1 text-xs text-slate">
               Month
               <Input
                 type="month"
                 value={utilFilters.yearMonth}
                 onChange={(e) => patchUtilFilters({ yearMonth: e.target.value })}
-                className="w-auto"
               />
             </label>
             <label className="flex flex-col gap-1 text-xs text-slate">
               Client
               <Select
-                className="min-w-[160px]"
                 value={utilFilters.clientId}
                 onChange={(e) => patchUtilFilters({ clientId: e.target.value })}
               >
@@ -464,7 +542,6 @@ export default function ReportsPage() {
             <label className="flex flex-col gap-1 text-xs text-slate">
               Project
               <Select
-                className="min-w-[160px]"
                 value={utilFilters.projectId}
                 onChange={(e) =>
                   patchUtilFilters({ projectId: e.target.value })
@@ -481,7 +558,6 @@ export default function ReportsPage() {
             <label className="flex flex-col gap-1 text-xs text-slate">
               Department
               <Select
-                className="min-w-[160px]"
                 value={utilFilters.departmentId}
                 onChange={(e) =>
                   patchUtilFilters({ departmentId: e.target.value })
@@ -498,7 +574,6 @@ export default function ReportsPage() {
             <label className="flex flex-col gap-1 text-xs text-slate">
               Manager
               <Select
-                className="min-w-[160px]"
                 value={utilFilters.managerId}
                 onChange={(e) =>
                   patchUtilFilters({ managerId: e.target.value })
@@ -515,7 +590,6 @@ export default function ReportsPage() {
             <label className="flex flex-col gap-1 text-xs text-slate">
               Person
               <Select
-                className="min-w-[160px]"
                 value={utilFilters.userId}
                 onChange={(e) => patchUtilFilters({ userId: e.target.value })}
               >
@@ -527,210 +601,228 @@ export default function ReportsPage() {
                 ))}
               </Select>
             </label>
-          </>
+          </div>
         ) : (
-          <>
+          <div className="grid grid-cols-1 items-end gap-3 sm:grid-cols-2 lg:grid-cols-4">
             <label className="flex flex-col gap-1 text-xs text-slate">
-              From
-              <DateTextField
-                value={filters.dateFrom}
-                onChange={(dateFrom) => patchFilters({ dateFrom })}
-              />
+              Date range
+              <Select
+                value={datePreset}
+                onChange={(e) =>
+                  applyDatePreset(e.target.value as DatePreset)
+                }
+              >
+                <option value="this_week">This week</option>
+                <option value="last_week">Last week</option>
+                <option value="this_month">This month</option>
+                <option value="last_month">Last month</option>
+                <option value="this_quarter">This quarter</option>
+                <option value="last_quarter">Last quarter</option>
+                <option value="custom">Custom</option>
+              </Select>
             </label>
-            <label className="flex flex-col gap-1 text-xs text-slate">
-              To
-              <DateTextField
-                value={filters.dateTo}
-                onChange={(dateTo) => patchFilters({ dateTo })}
-              />
-            </label>
-          </>
-        )}
 
-        {tab === 'summary' ? (
-          <label className="flex flex-col gap-1 text-xs text-slate">
-            Group by
-            <Select
-              className="min-w-[140px]"
-              value={filters.groupBy}
-              onChange={(e) =>
-                patchFilters({
-                  groupBy: e.target.value as ReportGroupBy,
-                })
-              }
-            >
-              <option value="project">Project</option>
-              <option value="client">Client</option>
-              <option value="task">Task</option>
-              <option value="user">Person</option>
-              <option value="manager">Manager team</option>
-              <option value="department">Department</option>
-            </Select>
-          </label>
-        ) : null}
+            {datePreset === 'custom' ? (
+              <>
+                <label className="flex flex-col gap-1 text-xs text-slate">
+                  From
+                  <DateTextField
+                    value={filters.dateFrom}
+                    onChange={(dateFrom) => {
+                      setDatePreset('custom');
+                      patchFilters({ dateFrom });
+                    }}
+                  />
+                </label>
+                <label className="flex flex-col gap-1 text-xs text-slate">
+                  To
+                  <DateTextField
+                    value={filters.dateTo}
+                    onChange={(dateTo) => {
+                      setDatePreset('custom');
+                      patchFilters({ dateTo });
+                    }}
+                  />
+                </label>
+              </>
+            ) : null}
 
-        {tab !== 'utilisation' ? (
-          <>
+            {tab === 'summary' ? (
+              <label className="flex flex-col gap-1 text-xs text-slate">
+                Group by
+                <Select
+                  value={coerceGroupBy(filters.groupBy)}
+                  onChange={(e) =>
+                    patchFilters({
+                      groupBy: e.target.value as ReportGroupBy,
+                    })
+                  }
+                >
+                  {GROUP_BY_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </Select>
+              </label>
+            ) : null}
+
             <label className="flex flex-col gap-1 text-xs text-slate">
               Client
-              <Select
-                className="min-w-[160px]"
-                value={filters.clientId}
-                onChange={(e) => patchFilters({ clientId: e.target.value })}
-              >
-                <option value="all">All clients</option>
-                {clients.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name}
-                  </option>
-                ))}
-              </Select>
+              <FilterMultiSelect
+                options={clientOptions}
+                value={filters.clientIds}
+                onChange={(clientIds) => {
+                  const allowedProjects =
+                    clientIds.length === 0
+                      ? filters.projectIds
+                      : filters.projectIds.filter((id) => {
+                          const project = projects.find((p) => p.id === id);
+                          return (
+                            project != null &&
+                            clientIds.includes(project.clientId)
+                          );
+                        });
+                  patchFilters({
+                    clientIds,
+                    projectIds: allowedProjects,
+                  });
+                }}
+                allLabel="All clients"
+                searchPlaceholder="Search clients…"
+              />
             </label>
 
             <label className="flex flex-col gap-1 text-xs text-slate">
               Project
-              <Select
-                className="min-w-[160px]"
-                value={filters.projectId}
-                onChange={(e) => patchFilters({ projectId: e.target.value })}
-              >
-                <option value="all">All projects</option>
-                {projects.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}
-                  </option>
-                ))}
-              </Select>
+              <FilterMultiSelect
+                options={projectOptions}
+                value={filters.projectIds}
+                onChange={(projectIds) => patchFilters({ projectIds })}
+                allLabel="All projects"
+                searchPlaceholder="Search projects…"
+              />
             </label>
 
             <label className="flex flex-col gap-1 text-xs text-slate">
               Department
-              <Select
-                className="min-w-[160px]"
-                value={filters.departmentId}
-                onChange={(e) => patchFilters({ departmentId: e.target.value })}
-              >
-                <option value="all">All departments</option>
-                {departments.map((department) => (
-                  <option key={department.id} value={department.id}>
-                    {department.name}
-                  </option>
-                ))}
-              </Select>
+              <FilterMultiSelect
+                options={departmentOptions}
+                value={filters.departmentIds}
+                onChange={(departmentIds) => {
+                  const allowedUsers =
+                    departmentIds.length === 0
+                      ? filters.userIds
+                      : filters.userIds.filter((userId) => {
+                          const member = members.find(
+                            (m) => m.userId === userId,
+                          );
+                          return (member?.departments ?? []).some((d) =>
+                            departmentIds.includes(d.id),
+                          );
+                        });
+                  patchFilters({
+                    departmentIds,
+                    userIds: allowedUsers,
+                  });
+                }}
+                allLabel="All departments"
+                searchPlaceholder="Search departments…"
+              />
             </label>
 
             <label className="flex flex-col gap-1 text-xs text-slate">
               Person
-              <Select
-                className="min-w-[160px]"
-                value={filters.userId}
-                onChange={(e) => patchFilters({ userId: e.target.value })}
-              >
-                <option value="all">Anyone</option>
-                {members.map((m) => (
-                  <option key={m.id} value={m.userId}>
-                    {m.user.name || m.user.email}
-                  </option>
-                ))}
-              </Select>
+              <FilterMultiSelect
+                options={personOptions}
+                value={filters.userIds}
+                onChange={(userIds) => patchFilters({ userIds })}
+                allLabel="Anyone"
+                searchPlaceholder="Search people…"
+              />
             </label>
-          </>
-        ) : null}
 
-        {tab === 'detailed' ? (
-          <>
-            <label className="flex flex-col gap-1 text-xs text-slate">
-              Task
-              <Select
-                className="min-w-[160px]"
-                value={filters.taskId}
-                onChange={(e) => patchFilters({ taskId: e.target.value })}
-              >
-                <option value="all">All tasks</option>
-                {tasks.map((t) => (
-                  <option key={t.id} value={t.id}>
-                    {t.name}
-                  </option>
-                ))}
-              </Select>
-            </label>
-            <label className="flex flex-col gap-1 text-xs text-slate">
-              Billable
-              <Select
-                className="w-36"
-                value={filters.billable}
-                onChange={(e) =>
-                  patchFilters({
-                    billable: e.target.value as ReportFiltersState['billable'],
-                  })
-                }
-              >
-                <option value="all">All</option>
-                <option value="true">Billable</option>
-                <option value="false">Non-billable</option>
-              </Select>
-            </label>
-          </>
-        ) : null}
+            {tab === 'detailed' ? (
+              <>
+                <label className="flex flex-col gap-1 text-xs text-slate">
+                  Task
+                  <Select
+                    value={filters.taskId}
+                    onChange={(e) => patchFilters({ taskId: e.target.value })}
+                  >
+                    <option value="all">All tasks</option>
+                    {tasks.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.name}
+                      </option>
+                    ))}
+                  </Select>
+                </label>
+                <label className="flex flex-col gap-1 text-xs text-slate">
+                  Billable
+                  <Select
+                    value={filters.billable}
+                    onChange={(e) =>
+                      patchFilters({
+                        billable: e.target
+                          .value as ReportFiltersState['billable'],
+                      })
+                    }
+                  >
+                    <option value="all">All</option>
+                    <option value="true">Billable</option>
+                    <option value="false">Non-billable</option>
+                  </Select>
+                </label>
+              </>
+            ) : null}
 
-        {tab === 'budget' ? (
-          <label className="flex flex-col gap-1 text-xs text-slate">
-            Time status
-            <Select
-              className="min-w-[140px]"
-              value={filters.entryStatus ?? 'approved'}
-              onChange={(e) =>
-                patchFilters({
-                  entryStatus: e.target
-                    .value as ReportFiltersState['entryStatus'],
-                })
-              }
-            >
-              <option value="approved">Approved</option>
-              <option value="pending">Pending</option>
-              <option value="all">All</option>
-            </Select>
-          </label>
-        ) : null}
+            {tab === 'budget' ? (
+              <label className="flex flex-col gap-1 text-xs text-slate">
+                Time status
+                <Select
+                  value={filters.entryStatus ?? 'approved'}
+                  onChange={(e) =>
+                    patchFilters({
+                      entryStatus: e.target
+                        .value as ReportFiltersState['entryStatus'],
+                    })
+                  }
+                >
+                  <option value="approved">Approved</option>
+                  <option value="pending">Pending</option>
+                  <option value="all">All</option>
+                </Select>
+              </label>
+            ) : null}
 
-        {tab === 'approvals' ? (
-          <label className="flex flex-col gap-1 text-xs text-slate">
-            Slice status
-            <Select
-              className="min-w-[140px]"
-              value={filters.approvalStatus ?? 'all'}
-              onChange={(e) =>
-                patchFilters({
-                  approvalStatus: e.target
-                    .value as ReportFiltersState['approvalStatus'],
-                })
-              }
-            >
-              <option value="all">All</option>
-              <option value="submitted">Waiting</option>
-              <option value="approved">Approved</option>
-              <option value="rejected">Rejected</option>
-            </Select>
-          </label>
-        ) : null}
+            {tab === 'approvals' ? (
+              <label className="flex flex-col gap-1 text-xs text-slate">
+                Slice status
+                <Select
+                  value={filters.approvalStatus ?? 'all'}
+                  onChange={(e) =>
+                    patchFilters({
+                      approvalStatus: e.target
+                        .value as ReportFiltersState['approvalStatus'],
+                    })
+                  }
+                >
+                  <option value="all">All</option>
+                  <option value="submitted">Waiting</option>
+                  <option value="approved">Approved</option>
+                  <option value="rejected">Rejected</option>
+                </Select>
+              </label>
+            ) : null}
+          </div>
+        )}
 
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          className="ml-auto"
-          onClick={() => {
-            setFilters(defaultFilters());
-            setPage(1);
-          }}
-        >
-          This week
-        </Button>
       </div>
 
-      {filters.departmentId !== 'all' ? (
+      {filters.departmentIds.length === 1 ? (
         <DepartmentRosterPanel
-          departmentId={filters.departmentId}
+          departmentId={filters.departmentIds[0]!}
           dateFrom={filters.dateFrom}
           dateTo={filters.dateTo}
         />

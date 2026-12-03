@@ -10,6 +10,7 @@ import {
   type AddTimeValues,
 } from '@/components/time/AddTimeForm';
 import { DayHourSlots } from '@/components/time/DayHourSlots';
+import { PeriodDayCalendar } from '@/components/time/PeriodDayCalendar';
 import {
   TimesheetPanel,
   type TimesheetMode,
@@ -384,11 +385,13 @@ function TimePageInner() {
       });
       toast.success('Submitted for approval');
       setConfirmAction(null);
+      setSubmittingPeriod(false);
       refresh();
-      await reloadSheets();
+      void reloadSheets().catch((err) => {
+        toast.error(getErrorMessage(err, 'Could not refresh timesheet'));
+      });
     } catch (err) {
       toast.error(getErrorMessage(err, 'Could not submit'));
-    } finally {
       setSubmittingPeriod(false);
     }
   }
@@ -402,11 +405,13 @@ function TimePageInner() {
       });
       toast.success('Task time submitted for approval');
       setConfirmAction(null);
+      setSubmittingTaskId(null);
       refresh();
-      await reloadSheets();
+      void reloadSheets().catch((err) => {
+        toast.error(getErrorMessage(err, 'Could not refresh timesheet'));
+      });
     } catch (err) {
       toast.error(getErrorMessage(err, 'Could not submit task'));
-    } finally {
       setSubmittingTaskId(null);
     }
   }
@@ -502,10 +507,13 @@ function TimePageInner() {
       });
       toast.success('Timer stopped');
       setConfirmAction(null);
+      setStopping(false);
       refresh();
+      void reloadSheets().catch((err) => {
+        toast.error(getErrorMessage(err, 'Could not refresh timesheet'));
+      });
     } catch (err) {
       toast.error(getErrorMessage(err, 'Could not stop timer'));
-    } finally {
       setStopping(false);
     }
   }
@@ -540,12 +548,13 @@ function TimePageInner() {
       await api<TimeEntry>('/time-entries', { method: 'POST', body });
       toast.success('Time entry added');
       setModal(null);
+      setSubmitting(false);
       refresh();
-      await loadWeekSheet();
-      await loadDaySheet();
+      void reloadSheets().catch((err) => {
+        toast.error(getErrorMessage(err, 'Could not refresh timesheet'));
+      });
     } catch (err) {
       toast.error(getErrorMessage(err, 'Could not add time'));
-    } finally {
       setSubmitting(false);
     }
   }
@@ -580,10 +589,13 @@ function TimePageInner() {
       });
       toast.success('Entry updated');
       setModal(null);
+      setSubmitting(false);
       refresh();
+      void reloadSheets().catch((err) => {
+        toast.error(getErrorMessage(err, 'Could not refresh timesheet'));
+      });
     } catch (err) {
       toast.error(getErrorMessage(err, 'Could not update entry'));
-    } finally {
       setSubmitting(false);
     }
   }
@@ -595,11 +607,13 @@ function TimePageInner() {
       await api(`/time-entries/${deleting.id}`, { method: 'DELETE' });
       toast.success('Entry deleted');
       setDeleting(null);
+      setDeleteLoading(false);
       refresh();
-      await reloadSheets();
+      void reloadSheets().catch((err) => {
+        toast.error(getErrorMessage(err, 'Could not refresh timesheet'));
+      });
     } catch (err) {
       toast.error(getErrorMessage(err, 'Could not delete'));
-    } finally {
       setDeleteLoading(false);
     }
   }
@@ -1086,28 +1100,14 @@ function TimePageInner() {
                   {mode === 'week' ? 'Week' : 'This period'}
                   <span className="font-medium opacity-80"> · All days</span>
                 </button>
-                <div className="flex flex-wrap gap-1.5">
-                  {chipDayList.map((day) => (
-                    <button
-                      key={day}
-                      type="button"
-                      onClick={() => {
-                        setPanelFocus(day);
-                        setSlotDay(day);
-                      }}
-                      className={`min-w-[5.5rem] cursor-pointer rounded-lg border px-2.5 py-2 text-left text-xs font-semibold shadow-sm transition ${
-                        panelFocus === day
-                          ? 'border-coral/40 bg-coral-tint text-coral'
-                          : 'border-border bg-card text-ink hover:border-coral/30 hover:bg-coral-tint/40'
-                      }`}
-                    >
-                      <span className="block">{weekdayShort(day)}</span>
-                      <span className="block tabular-nums font-medium opacity-80">
-                        {formatDisplayDate(day)}
-                      </span>
-                    </button>
-                  ))}
-                </div>
+                <PeriodDayCalendar
+                  days={chipDayList}
+                  selected={panelFocus}
+                  onSelectDay={(day) => {
+                    setPanelFocus(day);
+                    setSlotDay(day);
+                  }}
+                />
                 <p className="text-xs text-slate">
                   {panelFocus === 'range'
                     ? mode === 'week'

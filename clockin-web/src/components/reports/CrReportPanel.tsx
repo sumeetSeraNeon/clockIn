@@ -436,7 +436,7 @@ export function CrReportPanel({ report }: CrReportPanelProps) {
                       {row.ticketStatus.replace(/_/g, ' ')}
                     </td>
                     <td className="px-3 py-2.5 tabular-nums text-slate">
-                      {row.ageDays}d
+                      {row.ageDays === 0 ? 'Today' : `${row.ageDays}d`}
                     </td>
                     <td className="px-3 py-2.5 tabular-nums text-ink">
                       {formatHoursMinutes(row.approvedMinutes)}

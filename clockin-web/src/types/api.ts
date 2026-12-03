@@ -195,6 +195,13 @@ export type BudgetReportProjectRow = {
   budgetBurnPct?: number | null;
   timelineElapsedPct?: number | null;
   burnSignal?: 'on_track' | 'watch' | 'overrunning' | 'unknown';
+  /** Commercial (£) — only when rate:view / managersCanSeeMargin */
+  budgetValue?: string | null;
+  recognisedRevenue?: string | null;
+  resourceCost?: string | null;
+  remainingBudgetValue?: string | null;
+  forecastMargin?: string | null;
+  currency?: string | null;
   tasks: BudgetReportTaskRow[];
 };
 
@@ -202,6 +209,7 @@ export type BudgetReportResponse = {
   dateFrom: string;
   dateTo: string;
   entryStatus: string;
+  commercial?: boolean;
   projects: BudgetReportProjectRow[];
 };
 
@@ -546,6 +554,15 @@ export type ApprovalsLogResponse = {
   page: number;
   pageSize: number;
   totalPages: number;
+};
+
+export type TimesheetPendingResponse = {
+  data: TimesheetPendingItem[];
+  total: number;
+  page: number;
+  pageSize: number;
+  totalPages: number;
+  view?: 'org' | 'managed';
 };
 
 export type TimesheetMineResponse = {

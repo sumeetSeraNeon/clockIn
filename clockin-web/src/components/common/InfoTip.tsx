@@ -102,13 +102,15 @@ export function InfoTip({
           id={panelId}
           role="tooltip"
           className={cn(
-            'absolute z-50 mt-2 w-[min(18rem,calc(100vw-2rem))] rounded-lg border border-navy/15 bg-card p-3 shadow-md',
-            'text-left',
+            'absolute z-50 mt-2 w-[min(20rem,calc(100vw-2rem))] rounded-lg border border-navy/15 bg-card p-3 shadow-md',
+            'normal-case tracking-normal text-left',
             align === 'end' ? 'right-0' : 'left-0',
           )}
         >
-          <p className="text-sm font-semibold text-navy">{title}</p>
-          <div className="mt-1.5 space-y-1.5 text-xs leading-relaxed text-slate">
+          <p className="text-sm font-semibold normal-case tracking-normal text-navy">
+            {title}
+          </p>
+          <div className="mt-1.5 space-y-1.5 text-sm font-normal leading-relaxed normal-case tracking-normal text-slate">
             {children}
           </div>
         </div>

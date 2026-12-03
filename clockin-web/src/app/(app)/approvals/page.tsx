@@ -4,6 +4,7 @@ import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
 import { ConfirmDialog } from '@/components/common/ConfirmDialog';
 import { EmptyState } from '@/components/common/EmptyState';
 import { PageHeader } from '@/components/common/PageHeader';
+import { Pagination } from '@/components/common/Pagination';
 import { SearchField } from '@/components/common/SearchField';
 import { ListSkeleton } from '@/components/common/Skeleton';
 import { useToast } from '@/components/common/Toast';
@@ -35,8 +36,11 @@ import type {
   Project,
   TimesheetDayLine,
   TimesheetPendingItem,
+  TimesheetPendingResponse,
   TimesheetTaskBreakdown,
 } from '@/types/api';
+
+const APPROVALS_PAGE_SIZE = 15;
 
 type RejectTarget =
   | { kind: 'slice'; item: TimesheetPendingItem }
@@ -170,6 +174,9 @@ export default function ApprovalsPage() {
 
   const [tab, setTab] = useState<MainTab>('pending');
   const [data, setData] = useState<TimesheetPendingItem[]>([]);
+  const [pendingTotal, setPendingTotal] = useState(0);
+  const [pendingTotalPages, setPendingTotalPages] = useState(1);
+  const [pendingPage, setPendingPage] = useState(1);
   const [pendingView, setPendingView] = useState<'org' | 'managed' | null>(
     null,
   );
@@ -185,6 +192,8 @@ export default function ApprovalsPage() {
 
   const [logItems, setLogItems] = useState<ApprovalsLogItem[]>([]);
   const [logTotal, setLogTotal] = useState(0);
+  const [logTotalPages, setLogTotalPages] = useState(1);
+  const [logPage, setLogPage] = useState(1);
   const [logLoading, setLogLoading] = useState(false);
   const [logError, setLogError] = useState<string | null>(null);
   const [logStatus, setLogStatus] = useState<LogStatusFilter>('all');
@@ -215,24 +224,35 @@ export default function ApprovalsPage() {
         if (pendingProjectId !== 'all') {
           params.set('projectId', pendingProjectId);
         }
+        params.set('page', String(pendingPage));
+        params.set('pageSize', String(APPROVALS_PAGE_SIZE));
         const qs = params.toString();
-        const res = await api<{
-          data: TimesheetPendingItem[];
-          total: number;
-          view?: 'org' | 'managed';
-        }>(`/timesheets/pending${qs ? `?${qs}` : ''}`, { signal });
+        const res = await api<TimesheetPendingResponse>(
+          `/timesheets/pending${qs ? `?${qs}` : ''}`,
+          { signal },
+        );
         setData(res.data ?? []);
+        setPendingTotal(res.total ?? 0);
+        setPendingTotalPages(res.totalPages ?? 1);
         setPendingView(res.view ?? null);
         setSelectedIds(new Set());
       } catch (err) {
         if (isAbortError(err)) return;
         setData([]);
+        setPendingTotal(0);
+        setPendingTotalPages(1);
         setError(getErrorMessage(err, 'Could not load pending approvals'));
       } finally {
-        if (!signal?.aborted) setLoading(false);
+        setLoading(false);
       }
     },
-    [canApprove, debouncedPendingQ, pendingClientId, pendingProjectId],
+    [
+      canApprove,
+      debouncedPendingQ,
+      pendingClientId,
+      pendingProjectId,
+      pendingPage,
+    ],
   );
 
   const reloadLog = useCallback(
@@ -247,7 +267,8 @@ export default function ApprovalsPage() {
         if (logDateFrom) params.set('dateFrom', logDateFrom);
         if (logDateTo) params.set('dateTo', logDateTo);
         if (debouncedLogQ) params.set('q', debouncedLogQ);
-        params.set('pageSize', '50');
+        params.set('page', String(logPage));
+        params.set('pageSize', String(APPROVALS_PAGE_SIZE));
         const qs = params.toString();
         const res = await api<ApprovalsLogResponse>(
           `/timesheets/approvals-log${qs ? `?${qs}` : ''}`,
@@ -255,13 +276,15 @@ export default function ApprovalsPage() {
         );
         setLogItems(res.data ?? []);
         setLogTotal(res.total ?? 0);
+        setLogTotalPages(res.totalPages ?? 1);
       } catch (err) {
         if (isAbortError(err)) return;
         setLogItems([]);
         setLogTotal(0);
+        setLogTotalPages(1);
         setLogError(getErrorMessage(err, 'Could not load approvals log'));
       } finally {
-        if (!signal?.aborted) setLogLoading(false);
+        setLogLoading(false);
       }
     },
     [
@@ -272,6 +295,7 @@ export default function ApprovalsPage() {
       logDateFrom,
       logDateTo,
       debouncedLogQ,
+      logPage,
     ],
   );
 
@@ -287,6 +311,14 @@ export default function ApprovalsPage() {
     void reloadLog(controller.signal);
     return () => controller.abort();
   }, [tab, isOrgApprover, reloadLog]);
+
+  useEffect(() => {
+    if (pendingPage > pendingTotalPages) setPendingPage(pendingTotalPages);
+  }, [pendingPage, pendingTotalPages]);
+
+  useEffect(() => {
+    if (logPage > logTotalPages) setLogPage(logTotalPages);
+  }, [logPage, logTotalPages]);
 
   useEffect(() => {
     if (!isOrgApprover) return;
@@ -389,17 +421,27 @@ export default function ApprovalsPage() {
     });
   }
 
+  function refreshAfterDecision() {
+    void reloadPending().catch((err) => {
+      toast.error(getErrorMessage(err, 'Could not refresh approvals'));
+    });
+    if (tab === 'log') {
+      void reloadLog().catch((err) => {
+        toast.error(getErrorMessage(err, 'Could not refresh approvals log'));
+      });
+    }
+  }
+
   async function handleApproveAll(item: TimesheetPendingItem) {
     setActingKey(`slice:${item.id}`);
     try {
       await api(`/timesheets/${item.id}/approve`, { method: 'POST' });
       toast.success('Approved');
       setApproveTarget(null);
-      await reloadPending();
-      if (tab === 'log') await reloadLog();
+      setActingKey(null);
+      refreshAfterDecision();
     } catch (err) {
       toast.error(getErrorMessage(err, 'Could not approve'));
-    } finally {
       setActingKey(null);
     }
   }
@@ -423,11 +465,10 @@ export default function ApprovalsPage() {
         );
       }
       setApproveTarget(null);
-      await reloadPending();
-      if (tab === 'log') await reloadLog();
+      setActingKey(null);
+      refreshAfterDecision();
     } catch (err) {
       toast.error(getErrorMessage(err, 'Could not approve selected'));
-    } finally {
       setActingKey(null);
     }
   }
@@ -440,11 +481,10 @@ export default function ApprovalsPage() {
       });
       toast.success('Line approved');
       setApproveTarget(null);
-      await reloadPending();
-      if (tab === 'log') await reloadLog();
+      setActingKey(null);
+      refreshAfterDecision();
     } catch (err) {
       toast.error(getErrorMessage(err, 'Could not approve line'));
-    } finally {
       setActingKey(null);
     }
   }
@@ -498,11 +538,10 @@ export default function ApprovalsPage() {
       }
       setRejectTarget(null);
       setReason('');
-      await reloadPending();
-      if (tab === 'log') await reloadLog();
+      setRejecting(false);
+      refreshAfterDecision();
     } catch (err) {
       toast.error(getErrorMessage(err, 'Could not reject'));
-    } finally {
       setRejecting(false);
     }
   }
@@ -582,7 +621,10 @@ export default function ApprovalsPage() {
                 <div className="min-w-[14rem] flex-1">
                   <SearchField
                     value={pendingQuery}
-                    onChange={setPendingQuery}
+                    onChange={(value) => {
+                      setPendingPage(1);
+                      setPendingQuery(value);
+                    }}
                     label="Search"
                     placeholder="Requester, client, or project"
                   />
@@ -593,6 +635,7 @@ export default function ApprovalsPage() {
                     className="min-w-[160px]"
                     value={pendingClientId}
                     onChange={(e) => {
+                      setPendingPage(1);
                       setPendingClientId(e.target.value);
                       setPendingProjectId('all');
                     }}
@@ -610,7 +653,10 @@ export default function ApprovalsPage() {
                   <Select
                     className="min-w-[160px]"
                     value={pendingProjectId}
-                    onChange={(e) => setPendingProjectId(e.target.value)}
+                    onChange={(e) => {
+                      setPendingPage(1);
+                      setPendingProjectId(e.target.value);
+                    }}
                   >
                     <option value="all">All projects</option>
                     {filteredProjects.map((p) => (
@@ -696,6 +742,7 @@ export default function ApprovalsPage() {
               }
             />
           ) : (
+            <div className="space-y-3">
             <div className="overflow-hidden rounded-xl border border-navy/10 bg-card shadow-sm shadow-navy/[0.04]">
               <div className="overflow-x-auto">
                 <table className="w-full min-w-[920px] border-collapse text-left text-sm">
@@ -1017,6 +1064,14 @@ export default function ApprovalsPage() {
                 </table>
               </div>
             </div>
+            <Pagination
+              page={pendingPage}
+              totalPages={pendingTotalPages}
+              total={pendingTotal}
+              pageSize={APPROVALS_PAGE_SIZE}
+              onPageChange={setPendingPage}
+            />
+            </div>
           )}
         </>
       ) : (
@@ -1028,9 +1083,10 @@ export default function ApprovalsPage() {
                 <Select
                   className="min-w-[140px]"
                   value={logStatus}
-                  onChange={(e) =>
-                    setLogStatus(e.target.value as LogStatusFilter)
-                  }
+                  onChange={(e) => {
+                    setLogPage(1);
+                    setLogStatus(e.target.value as LogStatusFilter);
+                  }}
                 >
                   <option value="all">All</option>
                   <option value="submitted">Submitted</option>
@@ -1043,7 +1099,10 @@ export default function ApprovalsPage() {
                 <Select
                   className="min-w-[180px]"
                   value={logUserId}
-                  onChange={(e) => setLogUserId(e.target.value)}
+                  onChange={(e) => {
+                    setLogPage(1);
+                    setLogUserId(e.target.value);
+                  }}
                 >
                   <option value="">Everyone</option>
                   {members.map((m) => (
@@ -1058,7 +1117,10 @@ export default function ApprovalsPage() {
                 <Input
                   type="date"
                   value={logDateFrom}
-                  onChange={(e) => setLogDateFrom(e.target.value)}
+                  onChange={(e) => {
+                    setLogPage(1);
+                    setLogDateFrom(e.target.value);
+                  }}
                   className="w-auto"
                 />
               </label>
@@ -1067,17 +1129,38 @@ export default function ApprovalsPage() {
                 <Input
                   type="date"
                   value={logDateTo}
-                  onChange={(e) => setLogDateTo(e.target.value)}
+                  onChange={(e) => {
+                    setLogPage(1);
+                    setLogDateTo(e.target.value);
+                  }}
                   className="w-auto"
                 />
               </label>
+              <div className="ml-auto flex w-full max-w-sm items-end gap-2 sm:w-auto">
+                <div className="w-full min-w-[12rem] sm:w-64">
+                  <SearchField
+                    value={logQuery}
+                    onChange={(value) => {
+                      setLogPage(1);
+                      setLogQuery(value);
+                    }}
+                    label="Search"
+                    placeholder="Requester or project"
+                  />
+                </div>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  className="shrink-0"
+                  onClick={() => {
+                    setLogPage(1);
+                    void reloadLog();
+                  }}
+                >
+                  Search
+                </Button>
+              </div>
             </div>
-            <SearchField
-              value={logQuery}
-              onChange={setLogQuery}
-              label="Search"
-              placeholder="Requester or project"
-            />
           </div>
 
           {logLoading ? (
@@ -1186,6 +1269,13 @@ export default function ApprovalsPage() {
                   </tbody>
                 </table>
               </div>
+              <Pagination
+                page={logPage}
+                totalPages={logTotalPages}
+                total={logTotal}
+                pageSize={APPROVALS_PAGE_SIZE}
+                onPageChange={setLogPage}
+              />
             </div>
           )}
         </div>

@@ -1,4 +1,4 @@
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import {
   IsBoolean,
   IsDateString,
@@ -25,6 +25,28 @@ const GROUP_BY = [
   'department',
 ] as const;
 
+/** Normalize repeated query keys or a comma-separated string into a UUID array. */
+export function toUuidArray(value: unknown): string[] | undefined {
+  if (value == null || value === '') return undefined;
+  const raw = Array.isArray(value) ? value : String(value).split(',');
+  const ids = raw
+    .map((entry) => String(entry).trim())
+    .filter((entry) => entry.length > 0);
+  return ids.length > 0 ? ids : undefined;
+}
+
+/** Merge singular + plural query ids (deduped). Empty → undefined. */
+export function resolveIds(
+  singular?: string,
+  plural?: string[],
+): string[] | undefined {
+  const ids = [...(plural ?? []), ...(singular ? [singular] : [])];
+  const unique = [...new Set(ids.filter(Boolean))];
+  return unique.length > 0 ? unique : undefined;
+}
+
+const uuidArrayTransform = Transform(({ value }) => toUuidArray(value));
+
 export class ReportSummaryQueryDto {
   @IsDateString()
   dateFrom!: string;
@@ -41,16 +63,36 @@ export class ReportSummaryQueryDto {
   clientId?: string;
 
   @IsOptional()
+  @uuidArrayTransform
+  @IsUUID('4', { each: true })
+  clientIds?: string[];
+
+  @IsOptional()
   @IsUUID()
   projectId?: string;
+
+  @IsOptional()
+  @uuidArrayTransform
+  @IsUUID('4', { each: true })
+  projectIds?: string[];
 
   @IsOptional()
   @IsUUID()
   userId?: string;
 
   @IsOptional()
+  @uuidArrayTransform
+  @IsUUID('4', { each: true })
+  userIds?: string[];
+
+  @IsOptional()
   @IsUUID()
   departmentId?: string;
+
+  @IsOptional()
+  @uuidArrayTransform
+  @IsUUID('4', { each: true })
+  departmentIds?: string[];
 
   @IsOptional()
   @IsUUID()
@@ -82,16 +124,36 @@ export class ReportDetailedQueryDto {
   clientId?: string;
 
   @IsOptional()
+  @uuidArrayTransform
+  @IsUUID('4', { each: true })
+  clientIds?: string[];
+
+  @IsOptional()
   @IsUUID()
   projectId?: string;
+
+  @IsOptional()
+  @uuidArrayTransform
+  @IsUUID('4', { each: true })
+  projectIds?: string[];
 
   @IsOptional()
   @IsUUID()
   userId?: string;
 
   @IsOptional()
+  @uuidArrayTransform
+  @IsUUID('4', { each: true })
+  userIds?: string[];
+
+  @IsOptional()
   @IsUUID()
   departmentId?: string;
+
+  @IsOptional()
+  @uuidArrayTransform
+  @IsUUID('4', { each: true })
+  departmentIds?: string[];
 
   @IsOptional()
   @IsUUID()
@@ -115,8 +177,18 @@ export class ReportBudgetQueryDto {
   projectId?: string;
 
   @IsOptional()
+  @uuidArrayTransform
+  @IsUUID('4', { each: true })
+  projectIds?: string[];
+
+  @IsOptional()
   @IsUUID()
   departmentId?: string;
+
+  @IsOptional()
+  @uuidArrayTransform
+  @IsUUID('4', { each: true })
+  departmentIds?: string[];
 
   @IsOptional()
   @IsIn(['approved', 'pending', 'all'])
@@ -139,12 +211,27 @@ export class ReportApprovalsQueryDto {
   projectId?: string;
 
   @IsOptional()
+  @uuidArrayTransform
+  @IsUUID('4', { each: true })
+  projectIds?: string[];
+
+  @IsOptional()
   @IsUUID()
   userId?: string;
 
   @IsOptional()
+  @uuidArrayTransform
+  @IsUUID('4', { each: true })
+  userIds?: string[];
+
+  @IsOptional()
   @IsUUID()
   departmentId?: string;
+
+  @IsOptional()
+  @uuidArrayTransform
+  @IsUUID('4', { each: true })
+  departmentIds?: string[];
 }
 
 /** Utilisation — spreadsheet formula for a calendar month */
@@ -188,14 +275,34 @@ export class ReportCrQueryDto {
   clientId?: string;
 
   @IsOptional()
+  @uuidArrayTransform
+  @IsUUID('4', { each: true })
+  clientIds?: string[];
+
+  @IsOptional()
   @IsUUID()
   projectId?: string;
+
+  @IsOptional()
+  @uuidArrayTransform
+  @IsUUID('4', { each: true })
+  projectIds?: string[];
 
   @IsOptional()
   @IsUUID()
   userId?: string;
 
   @IsOptional()
+  @uuidArrayTransform
+  @IsUUID('4', { each: true })
+  userIds?: string[];
+
+  @IsOptional()
   @IsUUID()
   departmentId?: string;
+
+  @IsOptional()
+  @uuidArrayTransform
+  @IsUUID('4', { each: true })
+  departmentIds?: string[];
 }

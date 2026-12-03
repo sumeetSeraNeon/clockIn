@@ -276,13 +276,21 @@ export class TimesheetsService {
       throw new ForbiddenException('You cannot approve timesheets');
     }
 
+    const page = query.page ?? 1;
+    const pageSize = query.pageSize ?? 15;
+
+    const projectFilter: Prisma.ProjectWhereInput = {
+      ...(scope === 'managed' ? { ownerId: membership.id } : {}),
+      ...(query.clientId ? { clientId: query.clientId } : {}),
+    };
+
     const where: Prisma.TimesheetPeriodSliceWhereInput = {
       organisationId,
       status: 'submitted',
       timesheetPeriod: { status: 'submitted' },
       ...(query.projectId ? { projectId: query.projectId } : {}),
-      ...(query.clientId
-        ? { project: { clientId: query.clientId } }
+      ...(Object.keys(projectFilter).length > 0
+        ? { project: projectFilter }
         : {}),
     };
 
@@ -312,35 +320,34 @@ export class TimesheetsService {
       ];
     }
 
-    const submittedSlices = await this.prisma.timesheetPeriodSlice.findMany({
-      where,
-      include: {
-        project: {
-          select: {
-            id: true,
-            name: true,
-            client: { select: { id: true, name: true } },
+    const orderBy: Prisma.TimesheetPeriodSliceOrderByWithRelationInput[] = [
+      { timesheetPeriod: { periodStart: 'desc' } },
+      { createdAt: 'desc' },
+    ];
+
+    const [total, submittedSlices] = await this.prisma.$transaction([
+      this.prisma.timesheetPeriodSlice.count({ where }),
+      this.prisma.timesheetPeriodSlice.findMany({
+        where,
+        include: {
+          project: {
+            select: {
+              id: true,
+              name: true,
+              client: { select: { id: true, name: true } },
+            },
           },
+          timesheetPeriod: { include: this.periodInclude() },
         },
-        timesheetPeriod: { include: this.periodInclude() },
-      },
-      orderBy: [
-        { timesheetPeriod: { periodStart: 'desc' } },
-        { createdAt: 'desc' },
-      ],
-    });
+        orderBy,
+        skip: (page - 1) * pageSize,
+        take: pageSize,
+      }),
+    ]);
 
     const data = [];
     for (const slice of submittedSlices) {
       const period = slice.timesheetPeriod as PeriodWithApprovals;
-      if (
-        !(await this.canApproveSlice(organisationId, membership, {
-          projectId: slice.projectId,
-          userId: period.userId,
-        }))
-      ) {
-        continue;
-      }
 
       const review = await this.buildPeriodReview(
         organisationId,
@@ -382,7 +389,10 @@ export class TimesheetsService {
 
     return {
       data,
-      total: data.length,
+      total,
+      page,
+      pageSize,
+      totalPages: Math.max(1, Math.ceil(total / pageSize)),
       view: scope === 'all' ? 'org' : 'managed',
     };
   }

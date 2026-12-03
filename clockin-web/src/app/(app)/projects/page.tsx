@@ -213,54 +213,71 @@ export default function ProjectsPage() {
         }
       />
 
-      <div className="mb-4 space-y-3">
-        <div className="flex flex-wrap items-end gap-3">
+      <div className="mb-4 flex flex-wrap items-end gap-3">
+        <label className="flex flex-col gap-1 text-xs text-slate">
+          Status
+          <Select
+            className="w-40"
+            value={status}
+            onChange={(e) => {
+              setPage(1);
+              setStatus(e.target.value as StatusFilter);
+            }}
+          >
+            <option value="all">All</option>
+            <option value="planned">Planned</option>
+            <option value="active">Active</option>
+            <option value="on_hold">On hold</option>
+            <option value="completed">Completed</option>
+            <option value="archived">Archived</option>
+          </Select>
+        </label>
+
+        {!isMember && (canViewClients || canViewMembers) ? (
           <label className="flex flex-col gap-1 text-xs text-slate">
-            Status
+            Client
             <Select
-              className="w-40"
-              value={status}
+              className="min-w-[180px]"
+              value={clientId}
               onChange={(e) => {
                 setPage(1);
-                setStatus(e.target.value as StatusFilter);
+                setClientId(e.target.value);
               }}
             >
-              <option value="all">All</option>
-              <option value="planned">Planned</option>
-              <option value="active">Active</option>
-              <option value="on_hold">On hold</option>
-              <option value="completed">Completed</option>
-              <option value="archived">Archived</option>
+              <option value="all">All clients</option>
+              {clients.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
+              ))}
             </Select>
           </label>
+        ) : null}
 
-          {!isMember && (canViewClients || canViewMembers) ? (
-            <label className="flex flex-col gap-1 text-xs text-slate">
-              Client
-              <Select
-                className="min-w-[180px]"
-                value={clientId}
-                onChange={(e) => {
-                  setPage(1);
-                  setClientId(e.target.value);
-                }}
-              >
-                <option value="all">All clients</option>
-                {clients.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name}
-                  </option>
-                ))}
-              </Select>
-            </label>
-          ) : null}
+        <div className="ml-auto flex w-full max-w-sm items-end gap-2 sm:w-auto">
+          <div className="w-full min-w-[12rem] sm:w-64">
+            <SearchField
+              value={nameQuery}
+              onChange={(value) => {
+                setPage(1);
+                setNameQuery(value);
+              }}
+              label="Search"
+              placeholder="Project name or code"
+            />
+          </div>
+          <Button
+            type="button"
+            variant="secondary"
+            className="shrink-0"
+            onClick={() => {
+              setPage(1);
+              reload();
+            }}
+          >
+            Search
+          </Button>
         </div>
-        <SearchField
-          value={nameQuery}
-          onChange={setNameQuery}
-          label="Search"
-          placeholder="Project name or code"
-        />
       </div>
 
       {loading ? (

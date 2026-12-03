@@ -107,7 +107,7 @@ export function ProjectsTable({
 
   columns.push({
     id: 'owner',
-    header: 'Manager',
+    header: 'Project manager',
     cell: (row) => (
       <span className="truncate text-slate">
         {managerLabel(row, membersById) || '—'}

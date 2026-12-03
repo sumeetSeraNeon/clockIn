@@ -403,7 +403,7 @@ export default function ProjectDetailPage() {
           {[
             project.code,
             statusLabel(project.status),
-            manager ? `Manager: ${manager}` : null,
+            manager ? `Project manager: ${manager}` : null,
           ]
             .filter(Boolean)
             .join(' · ')}
@@ -559,7 +559,7 @@ export default function ProjectDetailPage() {
             <OverviewField label="Status">
               {statusLabel(project.status)}
             </OverviewField>
-            <OverviewField label="Manager">{manager || '—'}</OverviewField>
+            <OverviewField label="Project manager">{manager || '—'}</OverviewField>
             <OverviewField label="Client">
               {clientName || '—'}
             </OverviewField>

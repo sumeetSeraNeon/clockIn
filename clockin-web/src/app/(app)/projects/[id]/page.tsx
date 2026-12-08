@@ -19,6 +19,7 @@ import { ProjectTeamPanel } from '@/components/projects/ProjectTeamPanel';
 import { TaskForm } from '@/components/tasks/TaskForm';
 import { TasksTable } from '@/components/tasks/TasksTable';
 import { TicketsTable } from '@/components/tickets/TicketsTable';
+import { SubmitTimesheetModal } from '@/components/time/SubmitTimesheetModal';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
 import { IconChevronLeft } from '@/components/ui/icons';
@@ -27,8 +28,14 @@ import { useAuth } from '@/lib/auth-context';
 import { isMemberOnlyRole } from '@/lib/app-nav';
 import { cn } from '@/lib/cn';
 import { formatDisplayDate } from '@/lib/date-range';
+import { formatHoursMinutes } from '@/lib/format-duration';
 import { formatMoney } from '@/lib/format-money';
 import { getErrorMessage } from '@/lib/get-error-message';
+import {
+  buildSubmitBody,
+  type SubmitPreviewResponse,
+  type SubmitTimesheetContext,
+} from '@/lib/submit-timesheet';
 import { useTickets } from '@/lib/use-tickets';
 import { usePermissions } from '@/lib/use-permissions';
 import type {
@@ -63,11 +70,15 @@ export default function ProjectDetailPage() {
   const canViewRates = can('rate', 'view');
   const canEditRates = can('rate', 'edit');
   const canViewTickets = can('ticket', 'view');
+  const canTrackTime = can('time_entry', 'edit');
   const isMember = isMemberOnlyRole(highestRole);
   const showBillable = !isMember;
   const orgCurrency = me?.organisation?.currency ?? 'GBP';
 
   const [tab, setTab] = useState<ProjectTab>('tasks');
+  const [submitContext, setSubmitContext] =
+    useState<SubmitTimesheetContext | null>(null);
+  const [submittingTime, setSubmittingTime] = useState(false);
   const [project, setProject] = useState<Project | null>(null);
   const [tasks, setTasks] = useState<Task[]>([]);
   const [teamMembers, setTeamMembers] = useState<MemberSummary[]>([]);
@@ -379,35 +390,92 @@ export default function ProjectDetailPage() {
 
   const moneyCurrency = project.client?.currency || orgCurrency;
   const clientName = project.client?.name || null;
+  const clientId = project.clientId || project.client?.id || '';
+
+  async function handleSubmitTime(ctx: SubmitTimesheetContext) {
+    setSubmittingTime(true);
+    try {
+      const result = await api<SubmitPreviewResponse>('/timesheets/submit', {
+        method: 'POST',
+        body: buildSubmitBody(ctx),
+      });
+      const count = result.submittedEntryCount ?? result.entryCount ?? 0;
+      const mins = result.submittedMinutes ?? result.minutes ?? 0;
+      toast.success(
+        count > 0
+          ? `Submitted ${count} ${count === 1 ? 'entry' : 'entries'} · ${formatHoursMinutes(mins)}`
+          : 'Submitted for approval',
+      );
+      setSubmitContext(null);
+    } catch (err) {
+      toast.error(getErrorMessage(err, 'Could not submit'));
+    } finally {
+      setSubmittingTime(false);
+    }
+  }
 
   return (
     <div className="mx-auto max-w-6xl space-y-4">
-      <div>
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          className="mb-1 gap-1.5 pl-1"
-          onClick={() => router.push('/projects')}
-        >
-          <IconChevronLeft className="h-4 w-4" />
-          Projects
-        </Button>
-        <h1 className="text-2xl font-semibold tracking-tight text-navy">
-          {project.name}
-        </h1>
-        {clientName ? (
-          <p className="mt-0.5 text-sm text-slate">{clientName}</p>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="mb-1 gap-1.5 pl-1"
+            onClick={() => router.push('/projects')}
+          >
+            <IconChevronLeft className="h-4 w-4" />
+            Projects
+          </Button>
+          <h1 className="text-2xl font-semibold tracking-tight text-navy">
+            {project.name}
+          </h1>
+          {clientName ? (
+            <p className="mt-0.5 text-sm text-slate">{clientName}</p>
+          ) : null}
+          <p className="mt-1 text-xs text-slate">
+            {[
+              project.code,
+              statusLabel(project.status),
+              manager ? `Project manager: ${manager}` : null,
+            ]
+              .filter(Boolean)
+              .join(' · ')}
+          </p>
+        </div>
+        {canTrackTime ? (
+          <div className="flex flex-wrap gap-2">
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={() => {
+                const params = new URLSearchParams({
+                  add: '1',
+                  projectId: project.id,
+                });
+                if (clientId) params.set('clientId', clientId);
+                router.push(`/time?${params.toString()}`);
+              }}
+            >
+              Add time
+            </Button>
+            <Button
+              type="button"
+              onClick={() =>
+                setSubmitContext({
+                  scope: 'project',
+                  projectId: project.id,
+                  projectName: project.name,
+                  clientId: clientId || undefined,
+                  clientName: clientName || undefined,
+                })
+              }
+            >
+              Submit drafts
+            </Button>
+          </div>
         ) : null}
-        <p className="mt-1 text-xs text-slate">
-          {[
-            project.code,
-            statusLabel(project.status),
-            manager ? `Project manager: ${manager}` : null,
-          ]
-            .filter(Boolean)
-            .join(' · ')}
-        </p>
       </div>
 
       <div className="flex flex-wrap gap-1 border-b border-navy/10">
@@ -655,6 +723,14 @@ export default function ProjectDetailPage() {
           />
         ) : null}
       </Modal>
+
+      <SubmitTimesheetModal
+        open={Boolean(submitContext)}
+        context={submitContext}
+        loading={submittingTime}
+        onClose={() => !submittingTime && setSubmitContext(null)}
+        onConfirm={handleSubmitTime}
+      />
 
       <ConfirmDialog
         open={Boolean(markingDone)}

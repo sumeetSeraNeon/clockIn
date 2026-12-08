@@ -20,6 +20,17 @@ import type { Project, Task, TimeEntry } from '@/types/api';
 
 export type TimesheetMode = 'day' | 'week' | 'period';
 
+export type TimesheetSubmitScopeRequest = {
+  taskId?: string;
+  taskName?: string;
+  projectId?: string;
+  projectName?: string;
+  clientId?: string;
+  clientName?: string;
+  entryId?: string;
+  entryDate?: string;
+};
+
 type TimesheetPanelProps = {
   mode: TimesheetMode;
   tasks: Task[];
@@ -27,16 +38,26 @@ type TimesheetPanelProps = {
   entries: TimeEntry[];
   canEdit: boolean;
   canSubmit?: boolean;
-  submittingTaskId?: string | null;
+  submittingScope?: boolean;
   timerBusy?: boolean;
   runningTaskId?: string | null;
-  onAddTime: (taskId?: string, entryDate?: string) => void;
+  onAddTime: (
+    taskId?: string,
+    entryDate?: string,
+    projectId?: string,
+    clientId?: string,
+  ) => void;
   onEditEntry: (entry: TimeEntry) => void;
   onDeleteEntry: (entry: TimeEntry) => void;
   /** Omit or undefined when org timers are disabled */
-  onStartTimer?: (taskId: string) => void;
-  /** FIX 2 — submit draft time for one task only */
-  onSubmitTask?: (taskId: string) => void;
+  onStartTimer?: (opts: {
+    taskId?: string;
+    projectId?: string;
+    clientId?: string;
+    description?: string;
+  }) => void;
+  /** Scoped submit — task, project, client, or single entry */
+  onSubmitScope?: (scope: TimesheetSubmitScopeRequest) => void;
   defaultEntryDate: string;
 };
 
@@ -80,14 +101,14 @@ export function TimesheetPanel({
   entries,
   canEdit,
   canSubmit = false,
-  submittingTaskId = null,
+  submittingScope = false,
   timerBusy = false,
   runningTaskId = null,
   onAddTime,
   onEditEntry,
   onDeleteEntry,
   onStartTimer,
-  onSubmitTask,
+  onSubmitScope,
   defaultEntryDate,
 }: TimesheetPanelProps) {
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
@@ -290,8 +311,11 @@ export function TimesheetPanel({
   const periodTotalLabel = mode === 'day' ? "Today's total" : 'Period total';
   const hasProjectTree = tree.clients.length > 0;
 
-  function renderTaskSection(group: TaskNode): ReactNode {
-    const key = `task-${group.taskId ?? 'unassigned'}`;
+  function renderTaskSection(
+    group: TaskNode,
+    ctx?: { projectId?: string; clientId?: string },
+  ): ReactNode {
+    const key = `task-${group.taskId ?? 'unassigned'}-${ctx?.projectId ?? 'none'}`;
     const open = isOpen(key, false);
     const hasEntries = group.entries.length > 0;
     const sortedEntries = [...group.entries].sort((a, b) => {
@@ -375,6 +399,28 @@ export function TimesheetPanel({
                     </div>
                     {canEdit && !locked ? (
                       <div className="flex shrink-0 items-start gap-1">
+                        {onSubmitScope &&
+                        (entry.status === 'draft' ||
+                          entry.status === 'rejected') ? (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            disabled={!canSubmit || submittingScope}
+                            onClick={() =>
+                              onSubmitScope({
+                                entryId: entry.id,
+                                entryDate: entry.entryDate.slice(0, 10),
+                                taskId: group.taskId ?? undefined,
+                                taskName: group.taskName,
+                                projectId: ctx?.projectId,
+                                clientId: ctx?.clientId,
+                              })
+                            }
+                          >
+                            Submit
+                          </Button>
+                        ) : null}
                         <Button
                           type="button"
                           variant="ghost"
@@ -399,41 +445,60 @@ export function TimesheetPanel({
               })}
             </ul>
 
-            {canEdit && group.taskId ? (
+            {canEdit ? (
               <div className="flex flex-wrap items-center gap-2">
                 <Button
                   type="button"
                   variant="secondary"
                   size="sm"
                   onClick={() =>
-                    onAddTime(group.taskId ?? undefined, defaultEntryDate)
+                    onAddTime(
+                      group.taskId ?? undefined,
+                      defaultEntryDate,
+                      ctx?.projectId,
+                      ctx?.clientId,
+                    )
                   }
                 >
                   {hasEntries ? 'Add more time' : 'Add time'}
                 </Button>
-                {onStartTimer ? (
+                {onStartTimer && (group.taskId || ctx?.projectId) ? (
                   <Button
                     type="button"
                     variant="ghost"
                     size="sm"
                     disabled={timerBusy || Boolean(runningTaskId)}
-                    onClick={() => onStartTimer(group.taskId!)}
+                    onClick={() =>
+                      onStartTimer({
+                        taskId: group.taskId ?? undefined,
+                        projectId: ctx?.projectId,
+                        clientId: ctx?.clientId,
+                        description: group.taskName,
+                      })
+                    }
                   >
-                    {runningTaskId === group.taskId
+                    {group.taskId && runningTaskId === group.taskId
                       ? 'Running'
                       : 'Start timer'}
                   </Button>
                 ) : null}
-                {onSubmitTask && group.draftCount > 0 ? (
+                {onSubmitScope && group.draftCount > 0 ? (
                   <Button
                     type="button"
                     variant="ghost"
                     size="sm"
-                    disabled={!canSubmit || Boolean(submittingTaskId)}
-                    loading={submittingTaskId === group.taskId}
-                    onClick={() => onSubmitTask(group.taskId!)}
+                    disabled={!canSubmit || submittingScope}
+                    loading={submittingScope}
+                    onClick={() =>
+                      onSubmitScope({
+                        taskId: group.taskId ?? undefined,
+                        taskName: group.taskName,
+                        projectId: ctx?.projectId,
+                        clientId: ctx?.clientId,
+                      })
+                    }
                   >
-                    Submit task
+                    {group.taskId ? 'Submit task' : 'Submit'}
                   </Button>
                 ) : null}
               </div>
@@ -485,12 +550,39 @@ export function TimesheetPanel({
                   title={client.clientName}
                   hoursLabel={formatHoursMinutes(client.totalMinutes)}
                   onToggle={() => toggle(clientKey)}
+                  actions={
+                    canEdit &&
+                    onSubmitScope &&
+                    client.projects.some((p) =>
+                      p.tasks.some((t) => t.draftCount > 0),
+                    ) ? (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        disabled={!canSubmit || submittingScope}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onSubmitScope({
+                            clientId: client.clientId,
+                            clientName: client.clientName,
+                          });
+                        }}
+                      >
+                        Submit
+                      </Button>
+                    ) : null
+                  }
                 />
 
                 {clientOpen
                   ? client.projects.map((project) => {
                       const projectKey = `project-${project.projectId}`;
                       const projectOpen = isOpen(projectKey, false);
+                      const projectDrafts = project.tasks.reduce(
+                        (sum, t) => sum + t.draftCount,
+                        0,
+                      );
                       return (
                         <div
                           key={project.projectId}
@@ -506,31 +598,61 @@ export function TimesheetPanel({
                             metaLabel={`${project.approvedCount}/${project.totalCount}`}
                             metaTitle="Approved / total entries"
                             onToggle={() => toggle(projectKey)}
+                            actions={
+                              canEdit &&
+                              onSubmitScope &&
+                              projectDrafts > 0 ? (
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="sm"
+                                  disabled={!canSubmit || submittingScope}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onSubmitScope({
+                                      projectId: project.projectId,
+                                      projectName: project.projectName,
+                                      clientId: client.clientId,
+                                      clientName: client.clientName,
+                                    });
+                                  }}
+                                >
+                                  Submit
+                                </Button>
+                              ) : null
+                            }
                           />
 
                           {projectOpen ? (
                             <div>
                               {project.tasks.length > 0 ? (
                                 project.tasks.map((task) =>
-                                  renderTaskSection(task),
+                                  renderTaskSection(task, {
+                                    projectId: project.projectId,
+                                    clientId: client.clientId,
+                                  }),
                                 )
                               ) : (
                                 <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 pl-10 text-sm text-slate">
                                   <p>No tasks / no time on this project yet.</p>
                                   {canEdit ? (
-                                    <Button
-                                      type="button"
-                                      variant="secondary"
-                                      size="sm"
-                                      onClick={() =>
-                                        onAddTime(
-                                          undefined,
-                                          defaultEntryDate,
-                                        )
-                                      }
-                                    >
-                                      Add time
-                                    </Button>
+                                    <div className="flex flex-wrap gap-2">
+                                      <Button
+                                        type="button"
+                                        variant="secondary"
+                                        size="sm"
+                                        onClick={() =>
+                                          onAddTime(
+                                            undefined,
+                                            defaultEntryDate,
+                                            project.projectId,
+                                            client.clientId,
+                                          )
+                                        }
+                                      >
+                                        Add time
+                                      </Button>
+                                    </div>
                                   ) : null}
                                 </div>
                               )}

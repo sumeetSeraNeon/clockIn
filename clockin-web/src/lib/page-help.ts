@@ -37,9 +37,10 @@ export const PAGE_HELP: Record<PageHelpKey, PageHelp> = {
   timesheet: {
     title: 'Timesheet',
     paragraphs: [
-      'Log time on tasks you can access, then submit a day, week, or custom period for approval.',
-      'Use Add time or click a free hour on the day slots bar to open the add form. Client and project are always required. Task is required unless you pick a ticket — then the task is optional. A description of the work is required.',
-      'In Week or Period, Week / This period shows the full tree; day chips filter to one day. Long custom periods page day chips by month. Admins can turn on timers under Settings → Organisation (Allow timers), and optionally enforce an 8h daily limit.',
+      'Log time on projects you can access, then submit for approval. Task and ticket are optional.',
+      'Use Add time or click a free hour on the day slots bar to open the add form. Client and project are always required. A description of the work is required.',
+      'Submit opens a summary modal. You can submit one entry, a day, a task, a project, a client, the current period, or everything pending. Locked dates are skipped.',
+      'In Week or Period, Week / This period shows the full tree; day chips filter to one day. Admins can turn on timers under Settings → Organisation (Allow timers), and optionally enforce an 8h daily limit.',
       'Owners and admins can Import historical timesheet rows from Excel. Approved periods stay open for new drafts — submit again for another approval round. Already approved entries stay read-only.',
     ],
   },

@@ -3,9 +3,9 @@
 import { useCallback, useEffect, useState } from 'react';
 import { FormField } from '@/components/common/FormField';
 import { SearchableSelect } from '@/components/ui/SearchableSelect';
-import { api } from '@/lib/api-client';
 import { cn } from '@/lib/cn';
-import type { Paginated, Task } from '@/types/api';
+import { fetchAllPages } from '@/lib/fetch-all-pages';
+import type { Task } from '@/types/api';
 
 type TaskSearchSelectProps = {
   projectId: string;
@@ -47,11 +47,10 @@ export function TaskSearchSelect({
     if (!projectId) return [];
     const params = new URLSearchParams({
       projectId,
-      pageSize: '100',
       status: 'open',
     });
-    const res = await api<Paginated<Task>>(`/tasks?${params.toString()}`);
-    return (res.data ?? []).map((t) => ({ id: t.id, label: t.name }));
+    const rows = await fetchAllPages<Task>('/tasks', params);
+    return rows.map((t) => ({ id: t.id, label: t.name }));
   }, [projectId]);
 
   const noProject = !projectId;
@@ -68,6 +67,8 @@ export function TaskSearchSelect({
       }}
       disabled={selectDisabled}
       placeholder={noProject ? 'Select a project first' : 'Search tasks…'}
+      allowClear
+      clearLabel="None"
       selectedLabel={selectedLabel}
       loadOptions={loadOptions}
       loadKey={projectId || ''}

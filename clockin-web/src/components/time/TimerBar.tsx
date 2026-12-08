@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { TimerBarFields } from '@/components/time/TimeLineForm';
 import { Button } from '@/components/ui/Button';
 import { formatElapsed } from '@/lib/format-elapsed';
@@ -23,6 +23,8 @@ type TimerBarProps = {
   onStart: (values: {
     description: string;
     taskId: string;
+    projectId: string;
+    clientId: string;
     ticketId?: string;
   }) => Promise<void>;
   onStop: () => Promise<void>;
@@ -45,6 +47,8 @@ export function TimerBar({
   const [description, setDescription] = useState('');
   const [taskId, setTaskId] = useState('');
   const [ticketId, setTicketId] = useState('');
+  const [clientId, setClientId] = useState('');
+  const [projectId, setProjectId] = useState('');
   const [now, setNow] = useState(() => Date.now());
 
   useEffect(() => {
@@ -68,8 +72,18 @@ export function TimerBar({
       setDescription(line?.description ?? '');
       setTaskId(line?.taskId ?? '');
       setTicketId(line?.ticketId ?? '');
+      setProjectId(line?.projectId ?? '');
+      setClientId(line?.clientId ?? '');
     }
   }, [running]);
+
+  const handleSelectionChange = useCallback(
+    (sel: { clientId: string; projectId: string }) => {
+      setClientId(sel.clientId);
+      setProjectId(sel.projectId);
+    },
+    [],
+  );
 
   const elapsedSeconds = running?.startTime
     ? Math.max(
@@ -81,12 +95,14 @@ export function TimerBar({
   const busy = starting || stopping;
 
   async function handleStart() {
-    if (!description.trim()) {
+    if (!description.trim() || !clientId || !projectId) {
       return;
     }
     await onStart({
       description: description.trim(),
       taskId,
+      projectId,
+      clientId,
       ticketId: ticketId || undefined,
     });
   }
@@ -105,10 +121,12 @@ export function TimerBar({
         taskId={taskId}
         onTaskChange={(next) => {
           setTaskId(next);
-          setTicketId('');
         }}
         ticketId={ticketId}
         onTicketChange={setTicketId}
+        onSelectionChange={handleSelectionChange}
+        initialProjectId={running?.timeLines?.[0]?.projectId ?? ''}
+        initialClientId={running?.timeLines?.[0]?.clientId ?? ''}
         tasks={tasks}
         projects={projects}
         disabled={!canEdit || Boolean(running) || busy}
@@ -145,13 +163,21 @@ export function TimerBar({
                   type="button"
                   onClick={() => void handleStart()}
                   loading={starting}
-                  disabled={busy || atDailyCap || !description.trim()}
+                  disabled={
+                    busy ||
+                    atDailyCap ||
+                    !description.trim() ||
+                    !clientId ||
+                    !projectId
+                  }
                   title={
                     atDailyCap
                       ? 'Daily 8h limit reached'
                       : !description.trim()
                         ? 'Description is required'
-                        : undefined
+                        : !clientId || !projectId
+                          ? 'Pick a client and project'
+                          : undefined
                   }
                   className="min-w-[5.5rem]"
                 >

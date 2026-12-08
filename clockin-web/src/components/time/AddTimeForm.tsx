@@ -18,7 +18,6 @@ import {
   dayLoggedMinutes,
   projectIdForTask,
   projectsForClient,
-  projectsScopedToTasks,
 } from '@/lib/task-project-picker';
 import { clientLabel } from '@/lib/client-label';
 import { formatHoursMinutes } from '@/lib/format-duration';
@@ -34,7 +33,7 @@ import {
 
 export type AddTimeValues = {
   taskId: string;
-  /** Required for create when task is omitted (ticket-only). */
+  /** Required for create. Task and ticket are optional. */
   projectId: string;
   clientId: string;
   /** Optional ticket on the time line (FIX 1). Empty = none. */
@@ -141,19 +140,19 @@ export function AddTimeForm({
   }
 
   const scopedProjects = useMemo(() => {
-    const base = projectsScopedToTasks(tasks, projects);
+    const byId = new Map<string, Project>();
+    for (const p of projects) byId.set(p.id, p);
     const ensureIds = [
       defaultProjectId,
       firstLine?.projectId ?? '',
     ].filter(Boolean);
-    let next = base;
     for (const id of ensureIds) {
-      if (next.some((p) => p.id === id)) continue;
+      if (byId.has(id)) continue;
       const extra = projects.find((p) => p.id === id);
-      if (extra) next = [...next, extra];
+      if (extra) byId.set(id, extra);
     }
-    return next;
-  }, [tasks, projects, defaultProjectId, firstLine?.projectId]);
+    return [...byId.values()];
+  }, [projects, defaultProjectId, firstLine?.projectId]);
   const clientOptions = useMemo(
     () => clientsFromProjects(scopedProjects),
     [scopedProjects],
@@ -259,10 +258,6 @@ export function AddTimeForm({
     }
     if (!projectId) {
       setError('Pick a project.');
-      return;
-    }
-    if (!taskId && !ticketId) {
-      setError('Pick a task, or select a ticket to log without a task.');
       return;
     }
     if (!description.trim()) {

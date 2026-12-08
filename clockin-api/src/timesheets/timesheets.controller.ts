@@ -47,6 +47,17 @@ export class TimesheetsController {
     );
   }
 
+  @Post('submit-preview')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermission('time_entry', 'edit')
+  submitPreview(
+    @CurrentOrg() organisationId: string,
+    @CurrentUser() user: User,
+    @Body() dto: SubmitTimesheetDto,
+  ) {
+    return this.timesheets.submitPreview(organisationId, user.id, dto);
+  }
+
   @Post('submit')
   @HttpCode(HttpStatus.OK)
   @RequirePermission('time_entry', 'edit')

@@ -1,6 +1,6 @@
 'use client';
 
-import type { ComponentType } from 'react';
+import type { ComponentType, ReactNode } from 'react';
 import {
   IconChevronDown,
   IconClients,
@@ -78,6 +78,8 @@ type CollapserHeaderProps = {
   metaLabel?: string;
   metaTitle?: string;
   onToggle: () => void;
+  /** Optional actions (e.g. Submit) before hours + chevron — not nested in the toggle. */
+  actions?: ReactNode;
 };
 
 /** Shared Client / Project / Task expand chrome (Timesheet + Approvals). */
@@ -90,6 +92,7 @@ export function CollapserHeader({
   metaLabel,
   metaTitle,
   onToggle,
+  actions,
 }: CollapserHeaderProps) {
   const style =
     level === 'client' && open
@@ -100,16 +103,18 @@ export function CollapserHeader({
   const Icon = style.Icon;
 
   return (
-    <button
-      type="button"
-      onClick={onToggle}
+    <div
       className={cn(
-        'flex w-full items-center justify-between gap-3 text-left transition',
+        'flex w-full items-center gap-2 sm:gap-3 transition',
         style.button,
       )}
-      aria-expanded={open}
     >
-      <div className="flex min-w-0 items-center gap-3">
+      <button
+        type="button"
+        onClick={onToggle}
+        className="flex min-w-0 flex-1 items-center gap-3 text-left"
+        aria-expanded={open}
+      >
         <span
           className={cn(
             'flex h-9 w-9 shrink-0 items-center justify-center rounded-lg',
@@ -137,8 +142,16 @@ export function CollapserHeader({
             </p>
           ) : null}
         </div>
-      </div>
-      <div className="flex shrink-0 items-center gap-2.5">
+      </button>
+
+      {actions ? <div className="shrink-0">{actions}</div> : null}
+
+      <button
+        type="button"
+        onClick={onToggle}
+        className="flex shrink-0 items-center gap-2.5 text-left"
+        aria-label={open ? `Collapse ${title}` : `Expand ${title}`}
+      >
         <div className="text-right">
           <p className={cn('tabular-nums', style.hours)}>{hoursLabel}</p>
           {hoursSubLabel ? (
@@ -156,7 +169,7 @@ export function CollapserHeader({
             )}
           />
         </span>
-      </div>
-    </button>
+      </button>
+    </div>
   );
 }

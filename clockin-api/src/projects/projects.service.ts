@@ -83,13 +83,13 @@ export class ProjectsService {
     membership: AuthMembership,
     dto: CreateProjectDto,
   ): Promise<ProjectWithDetail> {
-    const ownerId = dto.ownerId ?? membership.id;
+    const ownerId = dto.ownerId ?? null;
     this.visibility.assertCanCreateProject(membership, ownerId);
 
     await this.assertClientInOrg(organisationId, dto.clientId);
 
-    if (dto.ownerId) {
-      await this.assertOwnerInOrg(organisationId, dto.ownerId);
+    if (ownerId) {
+      await this.assertOwnerInOrg(organisationId, ownerId);
     }
 
     // FIX 5 — custom billableByDefault requires billable:set (new project counts as managed by owner)
@@ -129,13 +129,24 @@ export class ProjectsService {
         include: PROJECT_DETAIL_INCLUDE,
       });
 
-      // STEP 1 — project owner is always on the project team as lead
-      await this.ensureProjectMember(
-        organisationId,
-        project.id,
-        ownerId,
-        'lead',
-      );
+      // PM is on the team as lead when set. Creator stays a member so managed
+      // visibility (owned ∪ membership) still includes projects they created.
+      if (ownerId) {
+        await this.ensureProjectMember(
+          organisationId,
+          project.id,
+          ownerId,
+          'lead',
+        );
+      }
+      if (!ownerId || ownerId !== membership.id) {
+        await this.ensureProjectMember(
+          organisationId,
+          project.id,
+          membership.id,
+          ownerId ? 'contributor' : 'lead',
+        );
+      }
 
       await this.audit.writeAudit({
         organisationId,

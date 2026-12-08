@@ -3,14 +3,14 @@
 import { useCallback, useEffect, useState } from 'react';
 import { FormField } from '@/components/common/FormField';
 import { SearchableSelect } from '@/components/ui/SearchableSelect';
-import { api } from '@/lib/api-client';
 import { cn } from '@/lib/cn';
+import { fetchAllPages } from '@/lib/fetch-all-pages';
 import {
   sortTicketsForPicker,
   ticketOptionLabel,
   ticketTypeDisplay,
 } from '@/lib/ticket-options';
-import type { Paginated, Ticket } from '@/types/api';
+import type { Ticket } from '@/types/api';
 
 type TicketOptionalSelectProps = {
   projectId: string;
@@ -53,14 +53,9 @@ export function TicketOptionalSelect({
 
   const loadOptions = useCallback(async () => {
     if (!projectId) return [];
-    const params = new URLSearchParams({
-      projectId,
-      pageSize: '100',
-    });
-    const res = await api<Paginated<Ticket>>(
-      `/tickets?${params.toString()}`,
-    );
-    return sortTicketsForPicker(res.data ?? []).map((t) => ({
+    const params = new URLSearchParams({ projectId });
+    const rows = await fetchAllPages<Ticket>('/tickets', params);
+    return sortTicketsForPicker(rows).map((t) => ({
       id: t.id,
       label: ticketOptionLabel(t),
       meta: t.ticketType,

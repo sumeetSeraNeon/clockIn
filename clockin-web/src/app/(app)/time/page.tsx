@@ -14,7 +14,9 @@ import { PeriodDayCalendar } from '@/components/time/PeriodDayCalendar';
 import {
   TimesheetPanel,
   type TimesheetMode,
+  type TimesheetSubmitScopeRequest,
 } from '@/components/time/TimesheetPanel';
+import { SubmitTimesheetModal } from '@/components/time/SubmitTimesheetModal';
 import { ConfirmDialog } from '@/components/common/ConfirmDialog';
 import { Modal } from '@/components/common/Modal';
 import { PageHeader } from '@/components/common/PageHeader';
@@ -24,6 +26,7 @@ import { ImportModal } from '@/components/import/ImportModal';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
 import { api } from '@/lib/api-client';
+import { fetchAllPages } from '@/lib/fetch-all-pages';
 import {
   adjacentYearMonth,
   dateParamsInRange,
@@ -47,11 +50,15 @@ import {
   findRunningEntry,
   useTimeEntries,
 } from '@/lib/use-time-entries';
+import {
+  buildSubmitBody,
+  type SubmitPreviewResponse,
+  type SubmitTimesheetContext,
+} from '@/lib/submit-timesheet';
 import { usePermissions } from '@/lib/use-permissions';
 import { useAuth } from '@/lib/auth-context';
 import type {
   CreateTimeEntryInput,
-  Paginated,
   Project,
   Task,
   TimeEntry,
@@ -74,11 +81,8 @@ type ModalKind =
   | { type: 'edit-entry'; entry: TimeEntry }
   | null;
 
-/** FIX 5 — pending confirm for submit / stop timer */
-type ConfirmAction =
-  | { kind: 'submit-period' }
-  | { kind: 'submit-task'; taskId: string; taskName: string }
-  | { kind: 'stop-timer' };
+/** Pending confirm for stop timer (submit uses SubmitTimesheetModal). */
+type ConfirmAction = { kind: 'stop-timer' };
 
 /**
  * Timesheet — day/week submission sheet (timer + nested entries). Calendar is /calendar.
@@ -122,6 +126,8 @@ function TimePageInner() {
   const [confirmAction, setConfirmAction] = useState<ConfirmAction | null>(
     null,
   );
+  const [submitContext, setSubmitContext] =
+    useState<SubmitTimesheetContext | null>(null);
 
   const [projects, setProjects] = useState<Project[]>([]);
   const [tasks, setTasks] = useState<Task[]>([]);
@@ -132,7 +138,6 @@ function TimePageInner() {
   const [customSheet, setCustomSheet] =
     useState<TimesheetMineResponse | null>(null);
   const [submittingPeriod, setSubmittingPeriod] = useState(false);
-  const [submittingTaskId, setSubmittingTaskId] = useState<string | null>(null);
 
   const weekLocked = Boolean(weekSheet?.locked);
   const dayLocked = Boolean(daySheet?.locked);
@@ -220,9 +225,10 @@ function TimePageInner() {
     const ticketId = searchParams.get('ticketId') ?? undefined;
     const projectId = searchParams.get('projectId') ?? undefined;
     const clientId = searchParams.get('clientId') ?? undefined;
-    if (!taskId && add !== '1' && !ticketId) return;
+    if (!taskId && add !== '1' && !ticketId && !projectId) return;
+    if (!canEdit) return;
 
-    if ((add === '1' || ticketId) && canEdit) {
+    if (add === '1' || ticketId) {
       setModal({
         type: 'add-time',
         taskId,
@@ -234,11 +240,21 @@ function TimePageInner() {
       return;
     }
 
-    if (taskId && canEdit) {
+    if (projectId && !taskId) {
+      setModal({
+        type: 'add-time',
+        projectId,
+        clientId,
+      });
+      router.replace('/time', { scroll: false });
+      return;
+    }
+
+    if (taskId) {
       if (me?.organisation?.timersEnabled === true) {
         setPendingTrackTaskId(taskId);
       } else {
-        setModal({ type: 'add-time', taskId });
+        setModal({ type: 'add-time', taskId, projectId, clientId });
       }
       router.replace('/time', { scroll: false });
     }
@@ -252,24 +268,22 @@ function TimePageInner() {
       try {
         // FIX 1 (refine) — tasks on any project the member is on (API taskWhere)
         const taskParams = new URLSearchParams({
-          pageSize: '100',
           status: 'open',
         });
-        const tasksRes = await api<Paginated<Task>>(
-          `/tasks?${taskParams.toString()}`,
-        );
+        const tasksRes = await fetchAllPages<Task>('/tasks', taskParams);
         if (!cancelled) {
-          setTasks(tasksRes.data ?? []);
+          setTasks(tasksRes);
         }
       } catch {
         if (!cancelled) setTasks([]);
       }
 
       try {
-        const projectsRes = await api<Paginated<Project>>(
-          '/projects?pageSize=100&status=active',
+        const projectsRes = await fetchAllPages<Project>(
+          '/projects',
+          new URLSearchParams({ status: 'active' }),
         );
-        if (!cancelled) setProjects(projectsRes.data ?? []);
+        if (!cancelled) setProjects(projectsRes);
       } catch {
         if (!cancelled) setProjects([]);
       }
@@ -376,15 +390,90 @@ function TimePageInner() {
     if (mode === 'period') await loadCustomSheet();
   }
 
-  async function handleSubmitPeriod() {
+  function openSubmitModal(ctx: SubmitTimesheetContext) {
+    setSubmitContext(ctx);
+  }
+
+  function openHeaderSubmit() {
+    openSubmitModal({
+      scope: mode === 'day' ? 'day' : 'range',
+      periodStart: periodFrom,
+      periodEnd: periodTo,
+    });
+  }
+
+  function openScopedSubmit(scope: TimesheetSubmitScopeRequest) {
+    if (scope.entryId) {
+      const day = scope.entryDate ?? today;
+      openSubmitModal({
+        scope: 'entry',
+        entryId: scope.entryId,
+        periodStart: day,
+        periodEnd: day,
+        taskId: scope.taskId,
+        taskName: scope.taskName,
+        projectId: scope.projectId,
+        projectName: scope.projectName,
+        clientId: scope.clientId,
+        clientName: scope.clientName,
+      });
+      return;
+    }
+    if (scope.taskId) {
+      openSubmitModal({
+        scope: 'task',
+        periodStart: periodFrom,
+        periodEnd: periodTo,
+        taskId: scope.taskId,
+        taskName: scope.taskName,
+        projectId: scope.projectId,
+        projectName: scope.projectName,
+        clientId: scope.clientId,
+        clientName: scope.clientName,
+      });
+      return;
+    }
+    if (scope.projectId) {
+      openSubmitModal({
+        scope: 'project',
+        periodStart: periodFrom,
+        periodEnd: periodTo,
+        projectId: scope.projectId,
+        projectName: scope.projectName,
+        clientId: scope.clientId,
+        clientName: scope.clientName,
+      });
+      return;
+    }
+    if (scope.clientId) {
+      openSubmitModal({
+        scope: 'client',
+        periodStart: periodFrom,
+        periodEnd: periodTo,
+        clientId: scope.clientId,
+        clientName: scope.clientName,
+      });
+    }
+  }
+
+  async function handleSubmitConfirm(ctx: SubmitTimesheetContext) {
     setSubmittingPeriod(true);
     try {
-      await api('/timesheets/submit', {
-        method: 'POST',
-        body: { periodStart: periodFrom, periodEnd: periodTo },
-      });
-      toast.success('Submitted for approval');
-      setConfirmAction(null);
+      const result = await api<SubmitPreviewResponse & { period?: unknown }>(
+        '/timesheets/submit',
+        {
+          method: 'POST',
+          body: buildSubmitBody(ctx),
+        },
+      );
+      const count = result.submittedEntryCount ?? result.entryCount ?? 0;
+      const mins = result.submittedMinutes ?? result.minutes ?? 0;
+      toast.success(
+        count > 0
+          ? `Submitted ${count} ${count === 1 ? 'entry' : 'entries'} · ${formatHoursMinutes(mins)}`
+          : 'Submitted for approval',
+      );
+      setSubmitContext(null);
       setSubmittingPeriod(false);
       refresh();
       void reloadSheets().catch((err) => {
@@ -396,37 +485,19 @@ function TimePageInner() {
     }
   }
 
-  async function handleSubmitTask(taskId: string) {
-    setSubmittingTaskId(taskId);
-    try {
-      await api('/timesheets/submit', {
-        method: 'POST',
-        body: { periodStart: periodFrom, periodEnd: periodTo, taskId },
-      });
-      toast.success('Task time submitted for approval');
-      setConfirmAction(null);
-      setSubmittingTaskId(null);
-      refresh();
-      void reloadSheets().catch((err) => {
-        toast.error(getErrorMessage(err, 'Could not refresh timesheet'));
-      });
-    } catch (err) {
-      toast.error(getErrorMessage(err, 'Could not submit task'));
-      setSubmittingTaskId(null);
-    }
-  }
-
   async function handleStart(values: {
     description: string;
     taskId: string;
+    projectId: string;
+    clientId: string;
     ticketId?: string;
   }) {
     if (running) {
       toast.error('Stop the current timer first');
       return;
     }
-    if (!values.taskId) {
-      toast.error('Pick an assigned task before starting the timer');
+    if (!values.clientId || !values.projectId) {
+      toast.error('Pick a client and project before starting the timer');
       return;
     }
     if (dayLockedByOrg(today)) {
@@ -455,7 +526,9 @@ function TimePageInner() {
         line: {
           durationMinutes: 1,
           description,
-          taskId: values.taskId,
+          projectId: values.projectId,
+          clientId: values.clientId,
+          ...(values.taskId ? { taskId: values.taskId } : {}),
           ...(values.ticketId ? { ticketId: values.ticketId } : {}),
         },
       };
@@ -520,10 +593,7 @@ function TimePageInner() {
 
   function runConfirmedAction() {
     if (!confirmAction) return;
-    if (confirmAction.kind === 'submit-period') void handleSubmitPeriod();
-    else if (confirmAction.kind === 'submit-task') {
-      void handleSubmitTask(confirmAction.taskId);
-    } else if (confirmAction.kind === 'stop-timer') void handleStop();
+    if (confirmAction.kind === 'stop-timer') void handleStop();
   }
 
   async function handleAddTimeSubmit(values: AddTimeValues) {
@@ -630,10 +700,14 @@ function TimePageInner() {
   const rangeTouchesOrgLock = Boolean(
     timesheetLockBefore && periodFrom < timesheetLockBefore,
   );
+  const rangeFullyOrgLocked = Boolean(
+    timesheetLockBefore && periodTo < timesheetLockBefore,
+  );
   const canMutateTime = canEdit && !periodLocked;
   const activeDayOrgLocked = dayLockedByOrg(activeSlotDay);
   const canMutateActiveDay = canMutateTime && !activeDayOrgLocked;
-  const canSubmitOrgOk = !rangeTouchesOrgLock;
+  /** Allow submit when any day in range is still unlocked; API skips locked drafts. */
+  const canSubmitOrgOk = !rangeFullyOrgLocked;
 
   const periodDayList = useMemo(() => {
     if (mode === 'day') return [today];
@@ -963,7 +1037,7 @@ function TimePageInner() {
                   !canSubmitOrgOk ||
                   timerBlockingSubmit
                 }
-                onClick={() => setConfirmAction({ kind: 'submit-period' })}
+                onClick={() => openHeaderSubmit()}
               >
                 Submit
               </Button>
@@ -1151,13 +1225,15 @@ function TimePageInner() {
               canSubmitOrgOk &&
               !timerBlockingSubmit
             }
-            submittingTaskId={submittingTaskId}
+            submittingScope={submittingPeriod}
             timerBusy={starting || stopping}
             runningTaskId={runningTaskId}
             defaultEntryDate={activeSlotDay}
-            onAddTime={(taskId, entryDate) => {
+            onAddTime={(taskId, entryDate, projectId, clientId) => {
               openAddTime({
                 taskId,
+                projectId,
+                clientId,
                 entryDate: entryDate ?? activeSlotDay,
               });
             }}
@@ -1183,23 +1259,32 @@ function TimePageInner() {
             }}
             onStartTimer={
               timersEnabled
-                ? (taskId) => {
-                    const task = tasks.find((t) => t.id === taskId);
+                ? (opts) => {
+                    const task = opts.taskId
+                      ? tasks.find((t) => t.id === opts.taskId)
+                      : undefined;
+                    const projectId =
+                      opts.projectId || task?.projectId || '';
+                    const project = projectId
+                      ? projectsById.get(projectId)
+                      : undefined;
                     void handleStart({
-                      description: task?.name?.trim() || 'Timer',
-                      taskId,
+                      description:
+                        opts.description?.trim() ||
+                        task?.name?.trim() ||
+                        'Timer',
+                      taskId: opts.taskId ?? '',
+                      projectId,
+                      clientId:
+                        opts.clientId ||
+                        project?.clientId ||
+                        project?.client?.id ||
+                        '',
                     });
                   }
                 : undefined
             }
-            onSubmitTask={(taskId) => {
-              const task = tasks.find((t) => t.id === taskId);
-              setConfirmAction({
-                kind: 'submit-task',
-                taskId,
-                taskName: task?.name ?? 'this task',
-              });
-            }}
+            onSubmitScope={(scope) => openScopedSubmit(scope)}
           />
         </div>
       )}
@@ -1215,7 +1300,7 @@ function TimePageInner() {
             ? 'Add more time'
             : 'Add time'
         }
-        description="One task per time slot. Start and end must not overlap another entry."
+        description="Client and project are required. Task and ticket are optional. Start and end must not overlap another entry."
         onClose={() => !submitting && setModal(null)}
         size="xl"
       >
@@ -1281,34 +1366,12 @@ function TimePageInner() {
         onCancel={() => setDeleting(null)}
       />
 
-      <ConfirmDialog
-        open={confirmAction?.kind === 'submit-period'}
-        title={
-          mode === 'day'
-            ? 'Submit this day?'
-            : mode === 'week'
-              ? 'Submit this week?'
-              : 'Submit this period?'
-        }
-        description={`Only current draft and rejected entries for ${formatDisplayDateRange(periodFrom, periodTo)} will be submitted. Already-submitted lines stay as they are. You can add more drafts later and submit again.`}
-        confirmLabel="Submit"
+      <SubmitTimesheetModal
+        open={Boolean(submitContext)}
+        context={submitContext}
         loading={submittingPeriod}
-        onConfirm={() => runConfirmedAction()}
-        onCancel={() => setConfirmAction(null)}
-      />
-
-      <ConfirmDialog
-        open={confirmAction?.kind === 'submit-task'}
-        title="Submit task time?"
-        description={
-          confirmAction?.kind === 'submit-task'
-            ? `Only draft and rejected time on “${confirmAction.taskName}” will be submitted. Already-submitted lines on this task stay as they are.`
-            : ''
-        }
-        confirmLabel="Submit task"
-        loading={Boolean(submittingTaskId)}
-        onConfirm={() => runConfirmedAction()}
-        onCancel={() => setConfirmAction(null)}
+        onClose={() => !submittingPeriod && setSubmitContext(null)}
+        onConfirm={handleSubmitConfirm}
       />
 
       <ConfirmDialog

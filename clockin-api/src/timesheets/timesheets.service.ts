@@ -32,6 +32,62 @@ type PeriodWithApprovals = TimesheetPeriod & {
   user: { id: string; email: string; name: string | null };
 };
 
+type SubmitSkipped = {
+  reason: 'org_lock' | 'period_conflict' | 'period_locked';
+  count: number;
+  dates: string[];
+};
+
+type SubmitEligibleLine = {
+  id: string;
+  minutes: number;
+  description: string | null;
+  taskId: string | null;
+  taskName: string;
+  projectId: string | null;
+  projectName: string;
+  clientId: string | null;
+  clientName: string | null;
+};
+
+type SubmitEligibleEntry = {
+  id: string;
+  entryDate: string;
+  minutes: number;
+  projectIds: Array<string | null>;
+  running: boolean;
+  lines: SubmitEligibleLine[];
+};
+
+type SubmitPreviewGroup = {
+  clientId: string | null;
+  clientName: string;
+  entryCount: number;
+  minutes: number;
+  projects: Array<{
+    projectId: string | null;
+    projectName: string;
+    entryCount: number;
+    minutes: number;
+    tasks: Array<{
+      taskId: string | null;
+      taskName: string;
+      entryCount: number;
+      minutes: number;
+    }>;
+  }>;
+};
+
+type SubmitPlan = {
+  rangeStart: string;
+  rangeEnd: string;
+  lockYmd: string | null;
+  runningCount: number;
+  eligible: SubmitEligibleEntry[];
+  skipped: SubmitSkipped[];
+  groups: SubmitPreviewGroup[];
+};
+
 @Injectable()
 export class TimesheetsService {
   constructor(
@@ -101,125 +157,121 @@ export class TimesheetsService {
     };
   }
 
+  async submitPreview(
+    organisationId: string,
+    userId: string,
+    dto: SubmitTimesheetDto,
+  ) {
+    const plan = await this.planSubmit(organisationId, userId, dto);
+    return this.toSubmitSummary(plan);
+  }
+
   async submit(
     organisationId: string,
     membership: AuthMembership,
     userId: string,
     dto: SubmitTimesheetDto,
   ) {
-    this.assertRange(dto.periodStart, dto.periodEnd);
-    const start = this.dateOnly(dto.periodStart);
-    const end = this.dateOnly(dto.periodEnd);
-    const taskId = dto.taskId ?? null;
+    const plan = await this.planSubmit(organisationId, userId, dto);
 
-    await this.assertOrgTimesheetLock(
-      organisationId,
-      dto.periodStart.slice(0, 10),
-    );
-
-    const stats = await this.entryStats(organisationId, userId, start, end);
-    if (stats.runningCount > 0) {
+    if (plan.runningCount > 0) {
       throw new BadRequestException(
         'Stop running timers before submitting this period',
       );
     }
 
-    const draftWhere: Prisma.TimeEntryWhereInput = {
-      organisationId,
-      userId,
-      entryDate: { gte: start, lte: end },
-      status: { in: ['draft', 'rejected'] },
-      ...(taskId
-        ? { timeLines: { some: { taskId } } }
-        : {}),
-    };
-
-    const draftCount = await this.prisma.timeEntry.count({ where: draftWhere });
-    if (draftCount === 0) {
+    if (plan.eligible.length === 0) {
       throw new BadRequestException(
-        taskId
-          ? 'No draft time for this task to submit'
-          : 'Log at least one time entry before submitting',
+        this.emptySubmitMessage(dto, plan.skipped),
       );
     }
 
-    const org = await this.prisma.organisation.findUnique({
-      where: { id: organisationId },
-      select: { timesheetLockBefore: true },
-    });
-    if (org?.timesheetLockBefore) {
-      const lockYmd = org.timesheetLockBefore.toISOString().slice(0, 10);
-      const lockedDraft = await this.prisma.timeEntry.findFirst({
+    const lineFilter = this.submitLineFilter(dto);
+    const byDay = new Map<string, typeof plan.eligible>();
+    for (const entry of plan.eligible) {
+      const day = entry.entryDate.slice(0, 10);
+      const list = byDay.get(day) ?? [];
+      list.push(entry);
+      byDay.set(day, list);
+    }
+
+    const periodIds: string[] = [];
+    const submittedEntries: typeof plan.eligible = [];
+    let submittedEntryCount = 0;
+    let submittedMinutes = 0;
+
+    for (const [day, dayEntries] of [...byDay.entries()].sort(([a], [b]) =>
+      a.localeCompare(b),
+    )) {
+      const dayStart = this.dateOnly(day);
+      const dayEnd = dayStart;
+
+      let period = await this.prisma.timesheetPeriod.findFirst({
         where: {
-          ...draftWhere,
-          entryDate: { lt: this.dateOnly(lockYmd) },
-        },
-        select: { id: true, entryDate: true },
-      });
-      if (lockedDraft) {
-        throw new BadRequestException(
-          `Cannot submit: some entries are before the organisation lock date (${lockYmd}).`,
-        );
-      }
-    }
-
-    let period = await this.prisma.timesheetPeriod.findFirst({
-      where: {
-        organisationId,
-        userId,
-        periodStart: start,
-        periodEnd: end,
-      },
-    });
-
-    if (period && period.status === 'locked') {
-      throw new BadRequestException('This period is locked and cannot be submitted');
-    }
-
-    const conflictDays = await this.lockedDaysInRange(
-      organisationId,
-      userId,
-      start,
-      end,
-      period?.id,
-    );
-    if (conflictDays.length > 0) {
-      throw new BadRequestException(
-        `Some days are already submitted or approved (${conflictDays.join(', ')}). Submit remaining days separately or wait for unlock.`,
-      );
-    }
-
-    const oldStatus = period?.status ?? null;
-
-    if (!period) {
-      period = await this.prisma.timesheetPeriod.create({
-        data: {
           organisationId,
           userId,
-          periodStart: start,
-          periodEnd: end,
-          status: 'submitted',
-          submittedAt: new Date(),
+          periodStart: dayStart,
+          periodEnd: dayEnd,
         },
       });
-    } else {
-      // Re-open approved periods when submitting new drafts for another approval round
-      period = await this.prisma.timesheetPeriod.update({
-        where: { id: period.id },
-        data: {
-          status: 'submitted',
-          submittedAt: new Date(),
-        },
-      });
-    }
 
-    const entriesToSubmit = await this.prisma.timeEntry.findMany({
-      where: draftWhere,
-      select: { id: true },
-    });
-    const entryIds = entriesToSubmit.map((e) => e.id);
+      if (period?.status === 'locked') {
+        plan.skipped.push({
+          reason: 'period_locked',
+          count: dayEntries.length,
+          dates: [day],
+        });
+        continue;
+      }
 
-    if (entryIds.length > 0) {
+      const conflictDays = await this.lockedDaysInRange(
+        organisationId,
+        userId,
+        dayStart,
+        dayEnd,
+        period?.id,
+      );
+      if (conflictDays.length > 0) {
+        plan.skipped.push({
+          reason: 'period_conflict',
+          count: dayEntries.length,
+          dates: [day],
+        });
+        continue;
+      }
+
+      const oldStatus = period?.status ?? null;
+      if (!period) {
+        period = await this.prisma.timesheetPeriod.create({
+          data: {
+            organisationId,
+            userId,
+            periodStart: dayStart,
+            periodEnd: dayEnd,
+            status: 'submitted',
+            submittedAt: new Date(),
+          },
+        });
+      } else {
+        period = await this.prisma.timesheetPeriod.update({
+          where: { id: period.id },
+          data: {
+            status: 'submitted',
+            submittedAt: new Date(),
+          },
+        });
+      }
+
+      const entryIds = dayEntries.map((e) => e.id);
+      const touchedProjects = new Set<string | null>();
+      for (const entry of dayEntries) {
+        submittedMinutes += entry.minutes;
+        submittedEntries.push(entry);
+        for (const projectId of entry.projectIds) {
+          touchedProjects.add(projectId);
+        }
+      }
+
       await this.prisma.timeEntry.updateMany({
         where: { id: { in: entryIds }, organisationId },
         data: { status: 'submitted' },
@@ -230,40 +282,438 @@ export class TimesheetsService {
           organisationId,
           timeEntryId: { in: entryIds },
           status: { in: ['draft', 'rejected'] },
-          ...(taskId ? { taskId } : {}),
+          ...lineFilter,
         },
         data: { status: 'submitted' },
       });
+
+      await this.upsertSlicesForProjects(
+        organisationId,
+        period.id,
+        [...touchedProjects],
+      );
+
+      await this.audit.writeAudit({
+        organisationId,
+        actorMembershipId: membership.id,
+        entityType: ENTITY_TYPE,
+        entityId: period.id,
+        action: 'submit',
+        oldValue: oldStatus ? { status: oldStatus } : null,
+        newValue: {
+          status: 'submitted',
+          periodStart: day,
+          periodEnd: day,
+          entryCount: entryIds.length,
+          ...(dto.taskId ? { taskId: dto.taskId } : {}),
+          ...(dto.projectId ? { projectId: dto.projectId } : {}),
+          ...(dto.clientId ? { clientId: dto.clientId } : {}),
+          ...(dto.pendingAll ? { pendingAll: true } : {}),
+          ...(dto.entryIds?.length ? { entryIds: dto.entryIds } : {}),
+        },
+      });
+
+      periodIds.push(period.id);
+      submittedEntryCount += entryIds.length;
     }
 
-    await this.audit.writeAudit({
-      organisationId,
-      actorMembershipId: membership.id,
-      entityType: ENTITY_TYPE,
-      entityId: period.id,
-      action: 'submit',
-      oldValue: oldStatus ? { status: oldStatus } : null,
-      newValue: {
-        status: 'submitted',
-        periodStart: dto.periodStart,
-        periodEnd: dto.periodEnd,
-        ...(taskId ? { taskId } : {}),
-      },
-    });
+    if (submittedEntryCount === 0) {
+      throw new BadRequestException(
+        this.emptySubmitMessage(dto, plan.skipped),
+      );
+    }
 
-    await this.rebuildSlicesForPeriod(
-      organisationId,
-      period.id,
-      userId,
-      start,
-      end,
-    );
-
-    const full = await this.prisma.timesheetPeriod.findFirstOrThrow({
-      where: { id: period.id },
+    const periods = await this.prisma.timesheetPeriod.findMany({
+      where: { id: { in: periodIds }, organisationId },
       include: this.periodInclude(),
     });
-    return this.toResponse(full);
+
+    return {
+      ...this.toSubmitSummary({
+        ...plan,
+        eligible: submittedEntries,
+        groups: this.groupSubmitPreview(submittedEntries),
+        submittedEntryCount,
+        submittedMinutes,
+      }),
+      periods: periods.map((p) => this.toResponse(p)),
+      period: periods[0] ? this.toResponse(periods[0]) : null,
+    };
+  }
+
+  private emptySubmitMessage(
+    dto: SubmitTimesheetDto,
+    skipped: SubmitSkipped[],
+  ): string {
+    if (skipped.some((s) => s.reason === 'org_lock')) {
+      return 'No eligible draft time to submit after organisation lock date.';
+    }
+    if (skipped.some((s) => s.reason === 'period_conflict')) {
+      return 'No eligible draft time to submit — selected days are already submitted or approved.';
+    }
+    if (dto.taskId) return 'No draft time for this task to submit';
+    if (dto.projectId) return 'No draft time for this project to submit';
+    if (dto.clientId) return 'No draft time for this client to submit';
+    if (dto.entryIds?.length) return 'No draft time for the selected entries';
+    return 'Log at least one time entry before submitting';
+  }
+
+  private submitLineFilter(
+    dto: SubmitTimesheetDto,
+  ): Prisma.TimeLineWhereInput {
+    const filter: Prisma.TimeLineWhereInput = {};
+    if (dto.taskId) filter.taskId = dto.taskId;
+    if (dto.projectId) filter.projectId = dto.projectId;
+    if (dto.clientId) {
+      filter.project = { clientId: dto.clientId };
+    }
+    return filter;
+  }
+
+  private async planSubmit(
+    organisationId: string,
+    userId: string,
+    dto: SubmitTimesheetDto,
+  ): Promise<SubmitPlan> {
+    const pendingAll = dto.pendingAll === true;
+    if (!pendingAll) {
+      if (!dto.periodStart || !dto.periodEnd) {
+        throw new BadRequestException(
+          'periodStart and periodEnd are required unless pendingAll is true',
+        );
+      }
+      this.assertRange(dto.periodStart, dto.periodEnd);
+    }
+
+    const org = await this.prisma.organisation.findUnique({
+      where: { id: organisationId },
+      select: { timesheetLockBefore: true },
+    });
+    const lockYmd = org?.timesheetLockBefore
+      ? org.timesheetLockBefore.toISOString().slice(0, 10)
+      : null;
+
+    const today = new Date().toISOString().slice(0, 10);
+    let rangeStartYmd = pendingAll
+      ? lockYmd ?? '1970-01-01'
+      : dto.periodStart!.slice(0, 10);
+    let rangeEndYmd = pendingAll ? today : dto.periodEnd!.slice(0, 10);
+
+    if (lockYmd && rangeStartYmd < lockYmd) {
+      rangeStartYmd = lockYmd;
+    }
+    if (rangeEndYmd < rangeStartYmd) {
+      return {
+        rangeStart: rangeStartYmd,
+        rangeEnd: rangeEndYmd,
+        lockYmd,
+        runningCount: 0,
+        eligible: [],
+        skipped: [
+          {
+            reason: 'org_lock',
+            count: 0,
+            dates: [],
+          },
+        ],
+        groups: [],
+      };
+    }
+
+    const start = this.dateOnly(rangeStartYmd);
+    const end = this.dateOnly(rangeEndYmd);
+
+    const lineSome: Prisma.TimeLineWhereInput = {
+      status: { in: ['draft', 'rejected'] },
+      ...this.submitLineFilter(dto),
+    };
+
+    const draftWhere: Prisma.TimeEntryWhereInput = {
+      organisationId,
+      userId,
+      entryDate: { gte: start, lte: end },
+      status: { in: ['draft', 'rejected'] },
+      ...(dto.entryIds?.length ? { id: { in: dto.entryIds } } : {}),
+      ...(dto.taskId || dto.projectId || dto.clientId
+        ? { timeLines: { some: lineSome } }
+        : {}),
+    };
+
+    const drafts = await this.prisma.timeEntry.findMany({
+      where: draftWhere,
+      select: {
+        id: true,
+        entryDate: true,
+        endTime: true,
+        timeLines: {
+          where: {
+            status: { in: ['draft', 'rejected'] },
+            ...this.submitLineFilter(dto),
+          },
+          select: {
+            id: true,
+            durationMinutes: true,
+            taskId: true,
+            projectId: true,
+            clientId: true,
+            description: true,
+            task: { select: { id: true, name: true } },
+            project: {
+              select: {
+                id: true,
+                name: true,
+                clientId: true,
+                client: { select: { id: true, name: true } },
+              },
+            },
+          },
+        },
+      },
+      orderBy: [{ entryDate: 'asc' }, { startTime: 'asc' }],
+    });
+
+    const skipped: SubmitSkipped[] = [];
+    const lockedBefore: string[] = [];
+    const eligibleRaw: SubmitEligibleEntry[] = [];
+
+    for (const entry of drafts) {
+      const day = entry.entryDate.toISOString().slice(0, 10);
+      if (lockYmd && day < lockYmd) {
+        lockedBefore.push(day);
+        continue;
+      }
+      if (entry.timeLines.length === 0) continue;
+      const minutes = entry.timeLines.reduce(
+        (sum, l) => sum + (l.durationMinutes ?? 0),
+        0,
+      );
+      const projectIds = [
+        ...new Set(entry.timeLines.map((l) => l.projectId ?? null)),
+      ];
+      eligibleRaw.push({
+        id: entry.id,
+        entryDate: day,
+        minutes,
+        projectIds,
+        running: entry.endTime == null,
+        lines: entry.timeLines.map((l) => ({
+          id: l.id,
+          minutes: l.durationMinutes ?? 0,
+          description: l.description,
+          taskId: l.taskId,
+          taskName: l.task?.name ?? (l.taskId ? 'Task' : 'No task'),
+          projectId: l.projectId,
+          projectName:
+            l.project?.name ?? (l.projectId ? 'Project' : 'No project'),
+          clientId:
+            l.project?.client?.id ??
+            l.project?.clientId ??
+            l.clientId ??
+            null,
+          clientName:
+            l.project?.client?.name?.trim() ||
+            (l.clientId ? 'Client' : null),
+        })),
+      });
+    }
+
+    if (lockedBefore.length > 0) {
+      skipped.push({
+        reason: 'org_lock',
+        count: lockedBefore.length,
+        dates: [...new Set(lockedBefore)].sort(),
+      });
+    }
+
+    // Pre-check period conflicts per day (exclude matching day period id).
+    const conflictSkippedDates: string[] = [];
+    const eligible: SubmitEligibleEntry[] = [];
+    const days = [...new Set(eligibleRaw.map((e) => e.entryDate))].sort();
+    const conflictByDay = new Map<string, boolean>();
+    for (const day of days) {
+      const dayDate = this.dateOnly(day);
+      const existing = await this.prisma.timesheetPeriod.findFirst({
+        where: {
+          organisationId,
+          userId,
+          periodStart: dayDate,
+          periodEnd: dayDate,
+        },
+        select: { id: true, status: true },
+      });
+      if (existing?.status === 'locked') {
+        conflictByDay.set(day, true);
+        continue;
+      }
+      const conflicts = await this.lockedDaysInRange(
+        organisationId,
+        userId,
+        dayDate,
+        dayDate,
+        existing?.id,
+      );
+      conflictByDay.set(day, conflicts.length > 0);
+    }
+
+    let conflictCount = 0;
+    for (const entry of eligibleRaw) {
+      if (conflictByDay.get(entry.entryDate)) {
+        conflictCount += 1;
+        conflictSkippedDates.push(entry.entryDate);
+        continue;
+      }
+      eligible.push(entry);
+    }
+    if (conflictCount > 0) {
+      skipped.push({
+        reason: 'period_conflict',
+        count: conflictCount,
+        dates: [...new Set(conflictSkippedDates)].sort(),
+      });
+    }
+
+    const runningCount = eligibleRaw.filter((e) => e.running).length;
+    const groups = this.groupSubmitPreview(eligible);
+
+    return {
+      rangeStart: rangeStartYmd,
+      rangeEnd: rangeEndYmd,
+      lockYmd,
+      runningCount,
+      eligible,
+      skipped,
+      groups,
+    };
+  }
+
+  private groupSubmitPreview(
+    eligible: SubmitEligibleEntry[],
+  ): SubmitPreviewGroup[] {
+    type Acc = {
+      clientId: string | null;
+      clientName: string;
+      projects: Map<
+        string,
+        {
+          projectId: string | null;
+          projectName: string;
+          tasks: Map<
+            string,
+            {
+              taskId: string | null;
+              taskName: string;
+              entryCount: number;
+              minutes: number;
+            }
+          >;
+          entryCount: number;
+          minutes: number;
+        }
+      >;
+      entryCount: number;
+      minutes: number;
+    };
+
+    const clients = new Map<string, Acc>();
+    const seenEntries = new Set<string>();
+
+    for (const entry of eligible) {
+      for (const line of entry.lines) {
+        const clientKey = line.clientId ?? '__none__';
+        let client = clients.get(clientKey);
+        if (!client) {
+          client = {
+            clientId: line.clientId,
+            clientName: line.clientName ?? 'No client',
+            projects: new Map(),
+            entryCount: 0,
+            minutes: 0,
+          };
+          clients.set(clientKey, client);
+        }
+        const projectKey = line.projectId ?? '__none__';
+        let project = client.projects.get(projectKey);
+        if (!project) {
+          project = {
+            projectId: line.projectId,
+            projectName: line.projectName,
+            tasks: new Map(),
+            entryCount: 0,
+            minutes: 0,
+          };
+          client.projects.set(projectKey, project);
+        }
+        const taskKey = line.taskId ?? '__none__';
+        let task = project.tasks.get(taskKey);
+        if (!task) {
+          task = {
+            taskId: line.taskId,
+            taskName: line.taskName,
+            entryCount: 0,
+            minutes: 0,
+          };
+          project.tasks.set(taskKey, task);
+        }
+        task.minutes += line.minutes;
+        project.minutes += line.minutes;
+        client.minutes += line.minutes;
+
+        const entryKey = `${entry.id}:${projectKey}:${taskKey}`;
+        if (!seenEntries.has(entryKey)) {
+          seenEntries.add(entryKey);
+          task.entryCount += 1;
+          project.entryCount += 1;
+          client.entryCount += 1;
+        }
+      }
+    }
+
+    return [...clients.values()]
+      .sort((a, b) => b.minutes - a.minutes)
+      .map((c) => ({
+        clientId: c.clientId,
+        clientName: c.clientName,
+        entryCount: c.entryCount,
+        minutes: c.minutes,
+        projects: [...c.projects.values()]
+          .sort((a, b) => b.minutes - a.minutes)
+          .map((p) => ({
+            projectId: p.projectId,
+            projectName: p.projectName,
+            entryCount: p.entryCount,
+            minutes: p.minutes,
+            tasks: [...p.tasks.values()]
+              .sort((a, b) => b.minutes - a.minutes)
+              .map((t) => ({
+                taskId: t.taskId,
+                taskName: t.taskName,
+                entryCount: t.entryCount,
+                minutes: t.minutes,
+              })),
+          })),
+      }));
+  }
+
+  private toSubmitSummary(plan: SubmitPlan & {
+    submittedEntryCount?: number;
+    submittedMinutes?: number;
+  }) {
+    const entryCount = plan.eligible.length;
+    const minutes = plan.eligible.reduce((sum, e) => sum + e.minutes, 0);
+    return {
+      rangeStart: plan.rangeStart,
+      rangeEnd: plan.rangeEnd,
+      lockYmd: plan.lockYmd,
+      runningCount: plan.runningCount,
+      entryCount,
+      minutes,
+      canSubmit: entryCount > 0 && plan.runningCount === 0,
+      skipped: plan.skipped,
+      groups: plan.groups,
+      entryIds: plan.eligible.map((e) => e.id),
+      submittedEntryCount: plan.submittedEntryCount ?? entryCount,
+      submittedMinutes: plan.submittedMinutes ?? minutes,
+    };
   }
 
   async listPending(
@@ -1250,6 +1700,45 @@ export class TimesheetsService {
     return slice;
   }
 
+  /**
+   * Upsert slices for projects touched by this submit.
+   * Preserves approved/rejected/submitted slices for other projects on the period.
+   */
+  private async upsertSlicesForProjects(
+    organisationId: string,
+    periodId: string,
+    projectIds: Array<string | null>,
+  ): Promise<void> {
+    const unique = [...new Set(projectIds.map((id) => id ?? null))];
+    for (const projectId of unique) {
+      const existing = await this.prisma.timesheetPeriodSlice.findFirst({
+        where: {
+          organisationId,
+          timesheetPeriodId: periodId,
+          projectId,
+        },
+      });
+      if (existing) {
+        if (existing.status !== 'submitted') {
+          await this.prisma.timesheetPeriodSlice.update({
+            where: { id: existing.id },
+            data: { status: 'submitted', decidedAt: null },
+          });
+        }
+        continue;
+      }
+      await this.prisma.timesheetPeriodSlice.create({
+        data: {
+          organisationId,
+          timesheetPeriodId: periodId,
+          projectId,
+          status: 'submitted',
+        },
+      });
+    }
+  }
+
+  /** @deprecated Prefer upsertSlicesForProjects for scoped submits. */
   private async rebuildSlicesForPeriod(
     organisationId: string,
     periodId: string,
@@ -1257,38 +1746,19 @@ export class TimesheetsService {
     start: Date,
     end: Date,
   ): Promise<void> {
-    await this.prisma.$transaction(async (tx) => {
-      await tx.timesheetPeriodSlice.deleteMany({
-        where: { timesheetPeriodId: periodId, organisationId },
-      });
-
-      const lines = await tx.timeLine.findMany({
-        where: {
-          organisationId,
-          timeEntry: {
-            userId,
-            entryDate: { gte: start, lte: end },
-          },
+    const lines = await this.prisma.timeLine.findMany({
+      where: {
+        organisationId,
+        status: 'submitted',
+        timeEntry: {
+          userId,
+          entryDate: { gte: start, lte: end },
         },
-        select: { projectId: true },
-      });
-
-      const projectIds = new Set<string | null>();
-      for (const line of lines) {
-        projectIds.add(line.projectId ?? null);
-      }
-
-      for (const projectId of projectIds) {
-        await tx.timesheetPeriodSlice.create({
-          data: {
-            organisationId,
-            timesheetPeriodId: periodId,
-            projectId,
-            status: 'submitted',
-          },
-        });
-      }
+      },
+      select: { projectId: true },
     });
+    const projectIds = [...new Set(lines.map((l) => l.projectId ?? null))];
+    await this.upsertSlicesForProjects(organisationId, periodId, projectIds);
   }
 
   private async assertSliceAwaitingDecision(

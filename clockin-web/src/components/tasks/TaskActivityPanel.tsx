@@ -2,12 +2,20 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
+import { useToast } from '@/components/common/Toast';
+import { SubmitTimesheetModal } from '@/components/time/SubmitTimesheetModal';
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
 import { api } from '@/lib/api-client';
 import { formatDisplayDate } from '@/lib/date-range';
 import { entryStatusLabel } from '@/lib/entry-display';
 import { formatHoursMinutes } from '@/lib/format-duration';
+import { getErrorMessage } from '@/lib/get-error-message';
+import {
+  buildSubmitBody,
+  type SubmitPreviewResponse,
+  type SubmitTimesheetContext,
+} from '@/lib/submit-timesheet';
 import type { Paginated, Task, TimeEntry, TimeLine } from '@/types/api';
 
 type TaskActivityPanelProps = {
@@ -56,9 +64,14 @@ export function TaskActivityPanel({
   canStartTimer = false,
 }: TaskActivityPanelProps) {
   const router = useRouter();
+  const toast = useToast();
   const [entries, setEntries] = useState<TimeEntry[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [submitContext, setSubmitContext] =
+    useState<SubmitTimesheetContext | null>(null);
+  const [submittingTime, setSubmittingTime] = useState(false);
+  const [reloadKey, setReloadKey] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
@@ -87,7 +100,7 @@ export function TaskActivityPanel({
     return () => {
       cancelled = true;
     };
-  }, [task.id]);
+  }, [task.id, reloadKey]);
 
   const rows = useMemo((): TimelineRow[] => {
     const out: TimelineRow[] = [];
@@ -134,6 +147,42 @@ export function TaskActivityPanel({
     router.push(`/time?add=1&taskId=${encodeURIComponent(task.id)}`);
   }
 
+  function openSubmit() {
+    if (!canStartTimer) return;
+    setSubmitContext({
+      scope: 'task',
+      taskId: task.id,
+      taskName: task.name,
+      projectId: task.projectId,
+      projectName: task.project?.name,
+      clientId: task.project?.clientId ?? task.project?.client?.id,
+      clientName: task.project?.client?.name,
+    });
+  }
+
+  async function handleSubmitTime(ctx: SubmitTimesheetContext) {
+    setSubmittingTime(true);
+    try {
+      const result = await api<SubmitPreviewResponse>('/timesheets/submit', {
+        method: 'POST',
+        body: buildSubmitBody(ctx),
+      });
+      const count = result.submittedEntryCount ?? result.entryCount ?? 0;
+      const mins = result.submittedMinutes ?? result.minutes ?? 0;
+      toast.success(
+        count > 0
+          ? `Submitted ${count} ${count === 1 ? 'entry' : 'entries'} · ${formatHoursMinutes(mins)}`
+          : 'Submitted for approval',
+      );
+      setSubmitContext(null);
+      setReloadKey((k) => k + 1);
+    } catch (err) {
+      toast.error(getErrorMessage(err, 'Could not submit'));
+    } finally {
+      setSubmittingTime(false);
+    }
+  }
+
   const tiles = [
     {
       id: 'logged',
@@ -163,7 +212,7 @@ export function TaskActivityPanel({
             Time logged on this task
           </h3>
           <p className="mt-0.5 text-sm text-slate">
-            Track work here, then submit it for approval from Timesheet.
+            Track work here, then submit drafts for approval when ready.
           </p>
         </div>
         {canStartTimer ? (
@@ -171,8 +220,11 @@ export function TaskActivityPanel({
             <Button type="button" variant="secondary" onClick={goAddTime}>
               Add time
             </Button>
-            <Button type="button" onClick={goStart}>
+            <Button type="button" variant="secondary" onClick={goStart}>
               Start timer
+            </Button>
+            <Button type="button" onClick={openSubmit}>
+              Submit drafts
             </Button>
           </div>
         ) : null}
@@ -197,8 +249,8 @@ export function TaskActivityPanel({
 
       {!loading && hourBreakdown.rejected > 0 ? (
         <p className="text-sm text-danger">
-          {formatHoursMinutes(hourBreakdown.rejected)} rejected — fix or
-          re-submit from Timesheet.
+          {formatHoursMinutes(hourBreakdown.rejected)} rejected — fix and
+          submit drafts again.
         </p>
       ) : null}
 
@@ -255,6 +307,14 @@ export function TaskActivityPanel({
           </ul>
         )}
       </div>
+
+      <SubmitTimesheetModal
+        open={Boolean(submitContext)}
+        context={submitContext}
+        loading={submittingTime}
+        onClose={() => !submittingTime && setSubmitContext(null)}
+        onConfirm={handleSubmitTime}
+      />
     </div>
   );
 }

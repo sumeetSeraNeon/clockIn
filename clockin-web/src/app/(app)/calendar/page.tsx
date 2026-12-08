@@ -17,6 +17,7 @@ import { ListSkeleton } from '@/components/common/Skeleton';
 import { useToast } from '@/components/common/Toast';
 import { Button } from '@/components/ui/Button';
 import { api } from '@/lib/api-client';
+import { fetchAllPages } from '@/lib/fetch-all-pages';
 import { formatDisplayDate, toDateParam } from '@/lib/date-range';
 import { getErrorMessage } from '@/lib/get-error-message';
 import {
@@ -28,7 +29,6 @@ import { usePermissions } from '@/lib/use-permissions';
 import { useAuth } from '@/lib/auth-context';
 import type {
   CreateTimeEntryInput,
-  Paginated,
   Project,
   Task,
   TimeEntry,
@@ -103,24 +103,22 @@ export default function CalendarPage() {
       try {
         // FIX 1 (refine) — tasks on any project the member is on (API taskWhere)
         const taskParams = new URLSearchParams({
-          pageSize: '100',
           status: 'open',
         });
-        const tasksRes = await api<Paginated<Task>>(
-          `/tasks?${taskParams.toString()}`,
-        );
+        const tasksRes = await fetchAllPages<Task>('/tasks', taskParams);
         if (!cancelled) {
-          setTasks(tasksRes.data ?? []);
+          setTasks(tasksRes);
         }
       } catch {
         if (!cancelled) setTasks([]);
       }
 
       try {
-        const projectsRes = await api<Paginated<Project>>(
-          '/projects?pageSize=100&status=active',
+        const projectsRes = await fetchAllPages<Project>(
+          '/projects',
+          new URLSearchParams({ status: 'active' }),
         );
-        if (!cancelled) setProjects(projectsRes.data ?? []);
+        if (!cancelled) setProjects(projectsRes);
       } catch {
         if (!cancelled) setProjects([]);
       }
@@ -356,7 +354,7 @@ export default function CalendarPage() {
       <Modal
         open={modal?.type === 'create'}
         title="New time block"
-        description="Pick an assigned task for the range you dragged on the calendar."
+        description="Pick a client and project for this range. Task and ticket are optional."
         onClose={() => !submitting && setModal(null)}
       >
         {modal?.type === 'create' ? (

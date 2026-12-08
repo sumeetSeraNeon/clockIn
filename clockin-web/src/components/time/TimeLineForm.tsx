@@ -13,7 +13,6 @@ import {
   clientsFromProjects,
   projectIdForTask,
   projectsForClient,
-  projectsScopedToTasks,
 } from '@/lib/task-project-picker';
 import type {
   Client,
@@ -444,6 +443,9 @@ export function TimerBarFields({
   onTaskChange,
   ticketId = '',
   onTicketChange,
+  onSelectionChange,
+  initialProjectId = '',
+  initialClientId = '',
   tasks,
   projects,
   disabled,
@@ -460,6 +462,9 @@ export function TimerBarFields({
   onTaskChange: (v: string) => void;
   ticketId?: string;
   onTicketChange?: (v: string) => void;
+  onSelectionChange?: (sel: { clientId: string; projectId: string }) => void;
+  initialProjectId?: string;
+  initialClientId?: string;
   tasks: Task[];
   projects: Project[];
   disabled?: boolean;
@@ -467,26 +472,36 @@ export function TimerBarFields({
   showBillable?: boolean;
   actions?: ReactNode;
 }) {
-  const scopedProjects = useMemo(
-    () => projectsScopedToTasks(tasks, projects),
-    [tasks, projects],
-  );
-  const selectedProjectId = projectIdForTask(tasks, taskId);
-  const selectedClientId = clientIdForProject(scopedProjects, selectedProjectId);
+  const selectedProjectId =
+    projectIdForTask(tasks, taskId) || initialProjectId;
+  const selectedClientId =
+    clientIdForProject(projects, selectedProjectId) || initialClientId;
   const [clientId, setClientId] = useState(selectedClientId);
   const [projectId, setProjectId] = useState(selectedProjectId);
-  const clientOptions = clientsFromProjects(scopedProjects);
-  const projectOptions = projectsForClient(scopedProjects, clientId);
+  const clientOptions = clientsFromProjects(projects);
+  const projectOptions = projectsForClient(projects, clientId);
   const selectedTaskLabel =
     tasks.find((t) => t.id === taskId)?.name ?? null;
 
   useEffect(() => {
-    if (!taskId) return;
-    const nextProjectId = projectIdForTask(tasks, taskId);
-    const nextClientId = clientIdForProject(scopedProjects, nextProjectId);
-    setProjectId(nextProjectId);
-    setClientId(nextClientId);
-  }, [taskId, tasks, scopedProjects]);
+    if (taskId) {
+      const nextProjectId = projectIdForTask(tasks, taskId);
+      const nextClientId = clientIdForProject(projects, nextProjectId);
+      setProjectId(nextProjectId);
+      setClientId(nextClientId);
+      return;
+    }
+    if (initialProjectId) {
+      setProjectId(initialProjectId);
+      setClientId(
+        initialClientId || clientIdForProject(projects, initialProjectId),
+      );
+    }
+  }, [taskId, tasks, projects, initialProjectId, initialClientId]);
+
+  useEffect(() => {
+    onSelectionChange?.({ clientId, projectId });
+  }, [clientId, projectId, onSelectionChange]);
 
   const billable =
     storedBillable !== undefined && storedBillable !== null

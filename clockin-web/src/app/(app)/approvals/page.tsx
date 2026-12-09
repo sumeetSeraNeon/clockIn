@@ -42,6 +42,9 @@ import type {
 
 const APPROVALS_PAGE_SIZE = 15;
 
+/** Matches the API message when a Pending row had nothing left to decide. */
+const STALE_ITEM_PREFIX = 'Nothing left to approve';
+
 type RejectTarget =
   | { kind: 'slice'; item: TimesheetPendingItem }
   | { kind: 'line'; sliceId: string; line: TimesheetDayLine }
@@ -432,6 +435,18 @@ export default function ApprovalsPage() {
     }
   }
 
+  /** API cleared a stale row (nothing left to decide) — close dialogs and reload. */
+  function handleDecisionError(err: unknown, fallback: string) {
+    const message = getErrorMessage(err, fallback);
+    toast.error(message);
+    if (message.startsWith(STALE_ITEM_PREFIX)) {
+      setApproveTarget(null);
+      setRejectTarget(null);
+      setReason('');
+      refreshAfterDecision();
+    }
+  }
+
   async function handleApproveAll(item: TimesheetPendingItem) {
     setActingKey(`slice:${item.id}`);
     try {
@@ -441,7 +456,7 @@ export default function ApprovalsPage() {
       setActingKey(null);
       refreshAfterDecision();
     } catch (err) {
-      toast.error(getErrorMessage(err, 'Could not approve'));
+      handleDecisionError(err, 'Could not approve');
       setActingKey(null);
     }
   }
@@ -484,7 +499,7 @@ export default function ApprovalsPage() {
       setActingKey(null);
       refreshAfterDecision();
     } catch (err) {
-      toast.error(getErrorMessage(err, 'Could not approve line'));
+      handleDecisionError(err, 'Could not approve line');
       setActingKey(null);
     }
   }
@@ -541,7 +556,7 @@ export default function ApprovalsPage() {
       setRejecting(false);
       refreshAfterDecision();
     } catch (err) {
-      toast.error(getErrorMessage(err, 'Could not reject'));
+      handleDecisionError(err, 'Could not reject');
       setRejecting(false);
     }
   }

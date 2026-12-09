@@ -2,9 +2,11 @@ import { ValidationPipe } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { json, urlencoded } from 'express';
 import { AppModule } from './app.module';
+import { assertSafeDatabaseForServer } from './common/database-guard';
 import { HttpExceptionFilter } from './common/http-exception.filter';
 
 async function bootstrap() {
+  assertSafeDatabaseForServer();
   const app = await NestFactory.create(AppModule, { bodyParser: false });
   // Import previews can send up to IMPORT_MAX_ROWS (~2000) as JSON — default 100kb is too small.
   app.use(json({ limit: '10mb' }));

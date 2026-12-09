@@ -14,8 +14,44 @@ import { ApprovalsLogQueryDto } from './dto/approvals-log-query.dto';
 import { ListPendingQueryDto } from './dto/list-pending-query.dto';
 import { RejectTimesheetDto } from './dto/reject-timesheet.dto';
 import { SubmitTimesheetDto } from './dto/submit-timesheet.dto';
+import { reconcilePeriod } from './reconcile-period';
+import { deriveEntryStatus } from './timesheet-status';
 
 const ENTITY_TYPE = 'timesheet_period';
+
+export const STALE_SLICE_MESSAGE =
+  'Nothing left to approve on this item — the list has been refreshed';
+
+/** Approval review only shows time that went through submit (no drafts). */
+const REVIEW_ENTRY_INCLUDE = {
+  timeLines: {
+    where: { status: { in: ['submitted', 'approved', 'rejected'] } },
+    orderBy: { createdAt: 'asc' as const },
+    include: {
+      task: { select: { id: true, name: true } },
+      ticket: {
+        select: {
+          id: true,
+          reference: true,
+          status: true,
+          ticketType: true,
+        },
+      },
+      project: {
+        select: {
+          id: true,
+          name: true,
+          clientId: true,
+          client: { select: { id: true, name: true } },
+        },
+      },
+    },
+  },
+} satisfies Prisma.TimeEntryInclude;
+
+type ReviewEntry = Prisma.TimeEntryGetPayload<{
+  include: typeof REVIEW_ENTRY_INCLUDE;
+}>;
 
 /** Period statuses that lock member edits. */
 export const LOCKED_PERIOD_STATUSES = ['submitted', 'approved', 'locked'] as const;
@@ -241,28 +277,10 @@ export class TimesheetsService {
       }
 
       const oldStatus = period?.status ?? null;
-      if (!period) {
-        period = await this.prisma.timesheetPeriod.create({
-          data: {
-            organisationId,
-            userId,
-            periodStart: dayStart,
-            periodEnd: dayEnd,
-            status: 'submitted',
-            submittedAt: new Date(),
-          },
-        });
-      } else {
-        period = await this.prisma.timesheetPeriod.update({
-          where: { id: period.id },
-          data: {
-            status: 'submitted',
-            submittedAt: new Date(),
-          },
-        });
-      }
+      const existingPeriodId = period?.id ?? null;
 
       const entryIds = dayEntries.map((e) => e.id);
+      const lineIds = dayEntries.flatMap((e) => e.lines.map((l) => l.id));
       const touchedProjects = new Set<string | null>();
       for (const entry of dayEntries) {
         submittedMinutes += entry.minutes;
@@ -272,25 +290,45 @@ export class TimesheetsService {
         }
       }
 
-      await this.prisma.timeEntry.updateMany({
-        where: { id: { in: entryIds }, organisationId },
-        data: { status: 'submitted' },
-      });
+      period = await this.prisma.$transaction(
+        async (tx) => {
+          const saved = existingPeriodId
+            ? await tx.timesheetPeriod.update({
+                where: { id: existingPeriodId },
+                data: { status: 'submitted', submittedAt: new Date() },
+              })
+            : await tx.timesheetPeriod.create({
+                data: {
+                  organisationId,
+                  userId,
+                  periodStart: dayStart,
+                  periodEnd: dayEnd,
+                  status: 'submitted',
+                  submittedAt: new Date(),
+                },
+              });
 
-      await this.prisma.timeLine.updateMany({
-        where: {
-          organisationId,
-          timeEntryId: { in: entryIds },
-          status: { in: ['draft', 'rejected'] },
-          ...lineFilter,
+          await tx.timeLine.updateMany({
+            where: {
+              organisationId,
+              id: { in: lineIds },
+              status: { in: ['draft', 'rejected'] },
+              ...lineFilter,
+            },
+            data: { status: 'submitted' },
+          });
+
+          for (const entryId of entryIds) {
+            await this.syncEntryStatusFromLines(tx, organisationId, entryId);
+          }
+
+          await this.upsertSlicesForProjects(tx, organisationId, saved.id, [
+            ...touchedProjects,
+          ]);
+          await this.reconcilePeriod(tx, organisationId, saved.id);
+          return saved;
         },
-        data: { status: 'submitted' },
-      });
-
-      await this.upsertSlicesForProjects(
-        organisationId,
-        period.id,
-        [...touchedProjects],
+        { timeout: 20000 },
       );
 
       await this.audit.writeAudit({
@@ -428,15 +466,14 @@ export class TimesheetsService {
       ...this.submitLineFilter(dto),
     };
 
+    // Select by line status so draft lines inside a partly-submitted entry stay submittable.
     const draftWhere: Prisma.TimeEntryWhereInput = {
       organisationId,
       userId,
       entryDate: { gte: start, lte: end },
-      status: { in: ['draft', 'rejected'] },
+      status: { not: 'locked' },
       ...(dto.entryIds?.length ? { id: { in: dto.entryIds } } : {}),
-      ...(dto.taskId || dto.projectId || dto.clientId
-        ? { timeLines: { some: lineSome } }
-        : {}),
+      timeLines: { some: lineSome },
     };
 
     const drafts = await this.prisma.timeEntry.findMany({
@@ -795,21 +832,60 @@ export class TimesheetsService {
       }),
     ]);
 
+    const datedPeriods = submittedSlices
+      .map((s) => s.timesheetPeriod)
+      .filter((p) => p.periodStart && p.periodEnd);
+    let reviewEntries: ReviewEntry[] = [];
+    if (datedPeriods.length > 0) {
+      const minStart = datedPeriods.reduce(
+        (min, p) => (p.periodStart! < min ? p.periodStart! : min),
+        datedPeriods[0]!.periodStart!,
+      );
+      const maxEnd = datedPeriods.reduce(
+        (max, p) => (p.periodEnd! > max ? p.periodEnd! : max),
+        datedPeriods[0]!.periodEnd!,
+      );
+      reviewEntries = await this.loadReviewEntries(
+        organisationId,
+        [...new Set(datedPeriods.map((p) => p.userId))],
+        minStart,
+        maxEnd,
+      );
+    }
+
+    const managerByUser = new Map<
+      string,
+      Awaited<ReturnType<TimesheetsService['managerContextForUser']>>
+    >();
+    const staleSlices: Array<{ sliceId: string; periodId: string }> = [];
+
     const data = [];
     for (const slice of submittedSlices) {
       const period = slice.timesheetPeriod as PeriodWithApprovals;
 
-      const review = await this.buildPeriodReview(
-        organisationId,
+      const review = this.buildPeriodReview(
+        reviewEntries,
         period.userId,
         period.periodStart,
         period.periodEnd,
         slice.projectId,
       );
-      const managerContext = await this.managerContextForUser(
-        organisationId,
-        period.userId,
+      const hasSubmittedLine = review.projects.some((p) =>
+        p.tasks.some((t) => t.days.some((d) => d.status === 'submitted')),
       );
+      if (!hasSubmittedLine) {
+        staleSlices.push({ sliceId: slice.id, periodId: period.id });
+        continue;
+      }
+
+      let managerContext = managerByUser.get(period.userId);
+      if (!managerContext) {
+        managerContext = await this.managerContextForUser(
+          organisationId,
+          period.userId,
+        );
+        managerByUser.set(period.userId, managerContext);
+      }
       const periodKind = this.periodKind(
         period.periodStart,
         period.periodEnd,
@@ -837,12 +913,24 @@ export class TimesheetsService {
       });
     }
 
+    // Slices with nothing waiting are ghosts — fix their status so they leave Pending.
+    for (const periodId of new Set(staleSlices.map((s) => s.periodId))) {
+      try {
+        await this.prisma.$transaction((tx) =>
+          this.reconcilePeriod(tx, organisationId, periodId),
+        );
+      } catch {
+        // Listing must not fail because a background clean-up did.
+      }
+    }
+    const visibleTotal = Math.max(0, total - staleSlices.length);
+
     return {
       data,
-      total,
+      total: visibleTotal,
       page,
       pageSize,
-      totalPages: Math.max(1, Math.ceil(total / pageSize)),
+      totalPages: Math.max(1, Math.ceil(visibleTotal / pageSize)),
       view: scope === 'all' ? 'org' : 'managed',
     };
   }
@@ -1196,8 +1284,6 @@ export class TimesheetsService {
       for (const entryId of entryIds) {
         await this.syncEntryStatusFromLines(tx, organisationId, entryId);
       }
-      await this.syncSliceStatusFromLines(tx, organisationId, slice, period);
-
       await tx.approval.create({
         data: {
           organisationId,
@@ -1270,8 +1356,6 @@ export class TimesheetsService {
       for (const entryId of entryIds) {
         await this.syncEntryStatusFromLines(tx, organisationId, entryId);
       }
-      await this.syncSliceStatusFromLines(tx, organisationId, slice, period);
-
       await tx.approval.create({
         data: {
           organisationId,
@@ -1358,8 +1442,6 @@ export class TimesheetsService {
         data: { status: 'approved' },
       });
       await this.syncEntryStatusFromLines(tx, organisationId, line.timeEntryId);
-      await this.syncSliceStatusFromLines(tx, organisationId, slice, period);
-
       await tx.approval.create({
         data: {
           organisationId,
@@ -1451,8 +1533,6 @@ export class TimesheetsService {
         data: { status: 'rejected' },
       });
       await this.syncEntryStatusFromLines(tx, organisationId, line.timeEntryId);
-      await this.syncSliceStatusFromLines(tx, organisationId, slice, period);
-
       await tx.approval.create({
         data: {
           organisationId,
@@ -1705,13 +1785,14 @@ export class TimesheetsService {
    * Preserves approved/rejected/submitted slices for other projects on the period.
    */
   private async upsertSlicesForProjects(
+    tx: Prisma.TransactionClient,
     organisationId: string,
     periodId: string,
     projectIds: Array<string | null>,
   ): Promise<void> {
     const unique = [...new Set(projectIds.map((id) => id ?? null))];
     for (const projectId of unique) {
-      const existing = await this.prisma.timesheetPeriodSlice.findFirst({
+      const existing = await tx.timesheetPeriodSlice.findFirst({
         where: {
           organisationId,
           timesheetPeriodId: periodId,
@@ -1720,14 +1801,14 @@ export class TimesheetsService {
       });
       if (existing) {
         if (existing.status !== 'submitted') {
-          await this.prisma.timesheetPeriodSlice.update({
+          await tx.timesheetPeriodSlice.update({
             where: { id: existing.id },
             data: { status: 'submitted', decidedAt: null },
           });
         }
         continue;
       }
-      await this.prisma.timesheetPeriodSlice.create({
+      await tx.timesheetPeriodSlice.create({
         data: {
           organisationId,
           timesheetPeriodId: periodId,
@@ -1738,35 +1819,11 @@ export class TimesheetsService {
     }
   }
 
-  /** @deprecated Prefer upsertSlicesForProjects for scoped submits. */
-  private async rebuildSlicesForPeriod(
-    organisationId: string,
-    periodId: string,
-    userId: string,
-    start: Date,
-    end: Date,
-  ): Promise<void> {
-    const lines = await this.prisma.timeLine.findMany({
-      where: {
-        organisationId,
-        status: 'submitted',
-        timeEntry: {
-          userId,
-          entryDate: { gte: start, lte: end },
-        },
-      },
-      select: { projectId: true },
-    });
-    const projectIds = [...new Set(lines.map((l) => l.projectId ?? null))];
-    await this.upsertSlicesForProjects(organisationId, periodId, projectIds);
-  }
-
   private async assertSliceAwaitingDecision(
     organisationId: string,
     slice: { id: string; status: string; projectId: string | null },
     period: TimesheetPeriod,
   ): Promise<void> {
-    if (slice.status === 'submitted') return;
     if (!period.periodStart || !period.periodEnd) {
       throw new BadRequestException('Period has no date range');
     }
@@ -1785,10 +1842,60 @@ export class TimesheetsService {
       },
     });
     if (submittedLineCount === 0) {
-      throw new BadRequestException(
-        `Slice is not awaiting approval (current: ${slice.status})`,
+      await this.prisma.$transaction((tx) =>
+        this.reconcilePeriod(tx, organisationId, period.id),
       );
+      throw new BadRequestException(STALE_SLICE_MESSAGE);
     }
+  }
+
+  /**
+   * Re-derive slice + period status for every non-locked period of this user
+   * that covers any of the given dates. Call after any change to time lines.
+   */
+  async reconcileUserDates(
+    tx: Prisma.TransactionClient,
+    organisationId: string,
+    userId: string,
+    dates: Array<Date | string>,
+  ): Promise<void> {
+    const days = [
+      ...new Set(
+        dates.map((d) =>
+          (typeof d === 'string' ? d : d.toISOString()).slice(0, 10),
+        ),
+      ),
+    ].sort();
+    if (days.length === 0) return;
+
+    const min = this.dateOnly(days[0]!);
+    const max = this.dateOnly(days[days.length - 1]!);
+    const periods = await tx.timesheetPeriod.findMany({
+      where: {
+        organisationId,
+        userId,
+        status: { not: 'locked' },
+        periodStart: { lte: max },
+        periodEnd: { gte: min },
+      },
+      select: { id: true, periodStart: true, periodEnd: true },
+    });
+
+    for (const period of periods) {
+      if (!period.periodStart || !period.periodEnd) continue;
+      const start = period.periodStart.toISOString().slice(0, 10);
+      const end = period.periodEnd.toISOString().slice(0, 10);
+      if (!days.some((d) => d >= start && d <= end)) continue;
+      await this.reconcilePeriod(tx, organisationId, period.id);
+    }
+  }
+
+  private async reconcilePeriod(
+    tx: Prisma.TransactionClient,
+    organisationId: string,
+    periodId: string,
+  ): Promise<void> {
+    await reconcilePeriod(tx, organisationId, periodId);
   }
 
   private async applySliceDecisionToLines(
@@ -1838,16 +1945,7 @@ export class TimesheetsService {
       where: { timeEntryId: entryId, organisationId },
       select: { status: true },
     });
-    if (lines.length === 0) return;
-
-    const allApproved = lines.every((l) => l.status === 'approved');
-    const anySubmitted = lines.some((l) => l.status === 'submitted');
-    const anyRejected = lines.some((l) => l.status === 'rejected');
-
-    let nextStatus: string | null = null;
-    if (allApproved) nextStatus = 'approved';
-    else if (!anySubmitted && anyRejected) nextStatus = 'rejected';
-    else if (anySubmitted) nextStatus = 'submitted';
+    const nextStatus = deriveEntryStatus(lines.map((l) => l.status));
 
     if (nextStatus && nextStatus !== entry.status) {
       await tx.timeEntry.update({
@@ -1857,81 +1955,13 @@ export class TimesheetsService {
     }
   }
 
-  private async syncSliceStatusFromLines(
-    tx: Prisma.TransactionClient,
-    organisationId: string,
-    slice: { id: string; projectId: string | null; status: string },
-    period: TimesheetPeriod,
-  ): Promise<void> {
-    if (!period.periodStart || !period.periodEnd) return;
-
-    const lines = await tx.timeLine.findMany({
-      where: {
-        organisationId,
-        projectId: slice.projectId,
-        timeEntry: {
-          userId: period.userId,
-          entryDate: { gte: period.periodStart, lte: period.periodEnd },
-        },
-      },
-      select: { status: true },
-    });
-
-    const allApproved =
-      lines.length > 0 && lines.every((l) => l.status === 'approved');
-    const anySubmitted = lines.some((l) => l.status === 'submitted');
-    const anyRejected = lines.some((l) => l.status === 'rejected');
-
-    let nextStatus: string;
-    if (allApproved) nextStatus = 'approved';
-    else if (!anySubmitted && anyRejected) nextStatus = 'rejected';
-    else nextStatus = 'submitted';
-
-    const data: { status: string; decidedAt?: Date } = { status: nextStatus };
-    if (slice.status === 'submitted' && nextStatus !== 'submitted') {
-      data.decidedAt = new Date();
-    }
-
-    await tx.timesheetPeriodSlice.update({
-      where: { id: slice.id },
-      data,
-    });
-  }
-
+  /** Reconcile slices + period after a decision and return the fresh period. */
   private async syncPeriodStatusFromSlices(
     tx: Prisma.TransactionClient,
     organisationId: string,
     period: TimesheetPeriod,
   ): Promise<TimesheetPeriod> {
-    const slices = await tx.timesheetPeriodSlice.findMany({
-      where: { timesheetPeriodId: period.id, organisationId },
-    });
-
-    if (slices.length === 0) {
-      return period;
-    }
-
-    const allApproved = slices.every((s) => s.status === 'approved');
-    const anySubmitted = slices.some((s) => s.status === 'submitted');
-    const anyRejected = slices.some((s) => s.status === 'rejected');
-
-    if (allApproved) {
-      await tx.timesheetPeriod.update({
-        where: { id: period.id },
-        data: { status: 'approved' },
-      });
-    } else if (anyRejected && !anySubmitted) {
-      await tx.timesheetPeriod.update({
-        where: { id: period.id },
-        data: { status: 'rejected' },
-      });
-    } else {
-      await tx.timesheetPeriod.update({
-        where: { id: period.id },
-        data: { status: 'submitted' },
-      });
-    }
-
+    await this.reconcilePeriod(tx, organisationId, period.id);
     return tx.timesheetPeriod.findFirstOrThrow({
       where: { id: period.id },
     });
@@ -2023,11 +2053,30 @@ export class TimesheetsService {
     };
   }
 
+  /** One query for every requester/date on a Pending page (drafts excluded). */
+  private loadReviewEntries(
+    organisationId: string,
+    userIds: string[],
+    start: Date,
+    end: Date,
+  ): Promise<ReviewEntry[]> {
+    return this.prisma.timeEntry.findMany({
+      where: {
+        organisationId,
+        userId: { in: userIds },
+        entryDate: { gte: start, lte: end },
+      },
+      include: REVIEW_ENTRY_INCLUDE,
+      orderBy: [{ entryDate: 'asc' }, { createdAt: 'asc' }],
+    });
+  }
+
   /**
    * FINAL FIX 6 — totals + project→task breakdown (with day lines) for approvers.
+   * `allEntries` may span several users/periods; only this period's rows are used.
    */
-  private async buildPeriodReview(
-    organisationId: string,
+  private buildPeriodReview(
+    allEntries: ReviewEntry[],
     userId: string,
     periodStart: Date | null,
     periodEnd: Date | null,
@@ -2071,38 +2120,12 @@ export class TimesheetsService {
       };
     }
 
-    const entries = await this.prisma.timeEntry.findMany({
-      where: {
-        organisationId,
-        userId,
-        entryDate: { gte: periodStart, lte: periodEnd },
-      },
-      include: {
-        timeLines: {
-          orderBy: { createdAt: 'asc' },
-          include: {
-            task: { select: { id: true, name: true } },
-            ticket: {
-              select: {
-                id: true,
-                reference: true,
-                status: true,
-                ticketType: true,
-              },
-            },
-            project: {
-              select: {
-                id: true,
-                name: true,
-                clientId: true,
-                client: { select: { id: true, name: true } },
-              },
-            },
-          },
-        },
-      },
-      orderBy: [{ entryDate: 'asc' }, { createdAt: 'asc' }],
-    });
+    const entries = allEntries.filter(
+      (e) =>
+        e.userId === userId &&
+        e.entryDate >= periodStart &&
+        e.entryDate <= periodEnd,
+    );
 
     type DayRow = {
       lineId: string;

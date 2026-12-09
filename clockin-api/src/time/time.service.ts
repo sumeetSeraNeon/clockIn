@@ -16,6 +16,7 @@ import {
 } from '../common/pagination';
 import { mapPrismaError } from '../common/prisma-errors';
 import { PrismaService } from '../prisma/prisma.service';
+import { isLineEditable } from '../timesheets/timesheet-status';
 import { TimesheetsService } from '../timesheets/timesheets.service';
 import { CreateTimeEntryDto, TimeLineInputDto } from './dto/create-time-entry.dto';
 import { CreateTimeLineDto } from './dto/create-time-line.dto';
@@ -229,6 +230,7 @@ export class TimeService {
       id,
     );
     await this.timesheets.assertEntryUnlocked(organisationId, existing);
+    this.assertLinesEditable(existing.timeLines);
 
     if (existing.endTime !== null) {
       throw new BadRequestException('This time entry is already stopped');
@@ -341,6 +343,7 @@ export class TimeService {
       id,
     );
     await this.timesheets.assertEntryUnlocked(organisationId, existing);
+    this.assertLinesEditable(existing.timeLines);
 
     const nextEntryDate = dto.entryDate
       ? new Date(dto.entryDate)
@@ -443,6 +446,13 @@ export class TimeService {
             });
           }
         }
+
+        await this.timesheets.reconcileUserDates(
+          tx,
+          organisationId,
+          existing.userId,
+          [existing.entryDate, nextEntryDate],
+        );
       });
 
       const updated = await this.findMutableEntryOrThrow(
@@ -492,6 +502,7 @@ export class TimeService {
       id,
     );
     await this.timesheets.assertEntryUnlocked(organisationId, existing);
+    this.assertLinesEditable(existing.timeLines);
 
     if (existing.endTime === null && existing.source === 'timer') {
       throw new BadRequestException('Stop the running timer before deleting it');
@@ -505,6 +516,12 @@ export class TimeService {
         await tx.timeEntry.deleteMany({
           where: { id: existing.id, organisationId },
         });
+        await this.timesheets.reconcileUserDates(
+          tx,
+          organisationId,
+          existing.userId,
+          [existing.entryDate],
+        );
       });
 
       await this.audit.writeAudit({
@@ -714,6 +731,7 @@ export class TimeService {
       throw new NotFoundException('Time entry not found');
     }
     await this.timesheets.assertEntryUnlocked(organisationId, parentEntry);
+    this.assertLinesEditable([existing]);
 
     let taskId =
       dto.taskId !== undefined ? dto.taskId : existing.taskId;
@@ -814,25 +832,34 @@ export class TimeService {
     }
 
     try {
-      const result = await this.prisma.timeLine.updateMany({
-        where: { id: existing.id, organisationId },
-        data: {
-          taskId,
-          projectId,
-          clientId,
-          billable,
-          ...(dto.ticketId !== undefined ? { ticketId: dto.ticketId } : {}),
-          ticketType: derivedTicketType,
-          crId: null,
-          crNumber: null,
-          ...(dto.area !== undefined ? { area: dto.area } : {}),
-          ...(dto.durationMinutes !== undefined
-            ? { durationMinutes: dto.durationMinutes }
-            : {}),
-          ...(nextDescription !== undefined
-            ? { description: nextDescription }
-            : {}),
-        },
+      const result = await this.prisma.$transaction(async (tx) => {
+        const updated = await tx.timeLine.updateMany({
+          where: { id: existing.id, organisationId },
+          data: {
+            taskId,
+            projectId,
+            clientId,
+            billable,
+            ...(dto.ticketId !== undefined ? { ticketId: dto.ticketId } : {}),
+            ticketType: derivedTicketType,
+            crId: null,
+            crNumber: null,
+            ...(dto.area !== undefined ? { area: dto.area } : {}),
+            ...(dto.durationMinutes !== undefined
+              ? { durationMinutes: dto.durationMinutes }
+              : {}),
+            ...(nextDescription !== undefined
+              ? { description: nextDescription }
+              : {}),
+          },
+        });
+        await this.timesheets.reconcileUserDates(
+          tx,
+          organisationId,
+          parentEntry.userId,
+          [parentEntry.entryDate],
+        );
+        return updated;
       });
 
       if (result.count === 0) {
@@ -888,6 +915,7 @@ export class TimeService {
       throw new NotFoundException('Time entry not found');
     }
     await this.timesheets.assertEntryUnlocked(organisationId, parentEntry);
+    this.assertLinesEditable([existing]);
 
     const siblingCount = await this.prisma.timeLine.count({
       where: {
@@ -923,6 +951,13 @@ export class TimeService {
             });
           }
         }
+
+        await this.timesheets.reconcileUserDates(
+          tx,
+          organisationId,
+          parentEntry.userId,
+          [parentEntry.entryDate],
+        );
       });
 
       await this.audit.writeAudit({
@@ -1122,6 +1157,16 @@ export class TimeService {
     }
 
     return entry;
+  }
+
+  /** Submitted / approved lines are frozen even when the entry status allows edits. */
+  private assertLinesEditable(lines: Array<{ status: string }>): void {
+    const frozen = lines.find((l) => !isLineEditable(l.status));
+    if (frozen) {
+      throw new ForbiddenException(
+        `This time is ${frozen.status} and cannot be edited`,
+      );
+    }
   }
 
   private async findMutableLineOrThrow(

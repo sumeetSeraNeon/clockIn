@@ -5,6 +5,7 @@ import {
   ROLE_PERMISSION_MATRIX,
   type SystemRoleName,
 } from '../src/auth/permission-matrix';
+import { confirmRemoteDatabase } from '../src/common/database-guard';
 
 /**
  * FIX 0 seed — three real users + five Clockify-style roles.
@@ -105,6 +106,7 @@ async function resolveFirebaseUid(
 }
 
 async function main() {
+  await confirmRemoteDatabase('seed', { allowOnRender: true });
   const org = await prisma.organisation.upsert({
     where: { id: ORG_ID },
     update: {

@@ -19,6 +19,8 @@ type CrDetailPanelProps = {
 /**
  * Lazy-loaded expand panel for a Change Request report row.
  */
+const BY_PERSON_PREVIEW = 15;
+
 export function CrDetailPanel({
   ticketId,
   dateFrom,
@@ -28,12 +30,14 @@ export function CrDetailPanel({
   const [data, setData] = useState<CrTicketDetailResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [showAllPeople, setShowAllPeople] = useState(false);
 
   useEffect(() => {
     const controller = new AbortController();
     setLoading(true);
     setError(null);
     setData(null);
+    setShowAllPeople(false);
     const qs = new URLSearchParams({ dateFrom, dateTo });
     if (querySuffix) {
       const extra = new URLSearchParams(querySuffix.replace(/^\?/, ''));
@@ -69,6 +73,9 @@ export function CrDetailPanel({
   }
 
   const money = data.commercial;
+  const visiblePeople = showAllPeople
+    ? data.byPerson
+    : data.byPerson.slice(0, BY_PERSON_PREVIEW);
 
   return (
     <div className="space-y-4">
@@ -93,7 +100,7 @@ export function CrDetailPanel({
         </Link>
       </div>
 
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+      <div className="grid gap-3 rounded-md border border-border/60 bg-card px-3 py-3 sm:grid-cols-2 lg:grid-cols-4">
         <DateField label="Opened" value={data.openedAt} />
         <DateField label="Due" value={data.dueAt} />
         <DateField label="Resolved" value={data.resolvedAt} />
@@ -101,7 +108,7 @@ export function CrDetailPanel({
       </div>
 
       {money ? (
-        <div className="grid gap-3 sm:grid-cols-4">
+        <div className="grid gap-3 rounded-md border border-border/60 bg-card px-3 py-3 sm:grid-cols-4">
           <MoneyField
             label="Value"
             amount={data.crValue}
@@ -135,39 +142,50 @@ export function CrDetailPanel({
         {data.byPerson.length === 0 ? (
           <p className="mt-2 text-sm text-slate">No approved time in range.</p>
         ) : (
-          <div className="mt-2 overflow-x-auto rounded-md border border-border/60">
-            <table className="w-full min-w-[20rem] text-left text-sm">
-              <thead>
-                <tr className="border-b border-border/60 text-[11px] uppercase tracking-wide text-slate">
-                  <th className="px-3 py-2 font-medium">Person</th>
-                  <th className="px-3 py-2 font-medium text-right">Hours</th>
-                  {money ? (
-                    <th className="px-3 py-2 font-medium text-right">Cost</th>
-                  ) : null}
-                </tr>
-              </thead>
-              <tbody>
-                {data.byPerson.map((p) => (
-                  <tr
-                    key={p.userId}
-                    className="border-b border-border/40 last:border-b-0"
-                  >
-                    <td className="px-3 py-2 text-navy">{p.label}</td>
-                    <td className="px-3 py-2 text-right tabular-nums">
-                      {formatHoursMinutes(p.approvedMinutes)}
-                    </td>
+          <>
+            <div className="mt-2 overflow-x-auto rounded-md border border-border/70 bg-card shadow-sm">
+              <table className="w-full min-w-[20rem] text-left text-sm">
+                <thead>
+                  <tr className="border-b border-border/60 bg-card text-[11px] uppercase tracking-wide text-slate">
+                    <th className="px-3 py-2 font-medium">Person</th>
+                    <th className="px-3 py-2 font-medium text-right">Hours</th>
                     {money ? (
-                      <td className="px-3 py-2 text-right tabular-nums">
-                        {p.cost != null
-                          ? formatMoney(p.cost, data.currency)
-                          : '—'}
-                      </td>
+                      <th className="px-3 py-2 font-medium text-right">Cost</th>
                     ) : null}
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody>
+                  {visiblePeople.map((p) => (
+                    <tr
+                      key={p.userId}
+                      className="border-b border-border/40 bg-card last:border-b-0"
+                    >
+                      <td className="px-3 py-2 text-navy">{p.label}</td>
+                      <td className="px-3 py-2 text-right tabular-nums">
+                        {formatHoursMinutes(p.approvedMinutes)}
+                      </td>
+                      {money ? (
+                        <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums">
+                          {p.cost != null
+                            ? formatMoney(p.cost, data.currency)
+                            : '—'}
+                        </td>
+                      ) : null}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            {!showAllPeople && data.byPerson.length > BY_PERSON_PREVIEW ? (
+              <button
+                type="button"
+                className="mt-2 text-sm font-medium text-coral hover:underline"
+                onClick={() => setShowAllPeople(true)}
+              >
+                Show all ({data.byPerson.length})
+              </button>
+            ) : null}
+          </>
         )}
       </div>
 
@@ -178,10 +196,10 @@ export function CrDetailPanel({
         {data.recentLines.length === 0 ? (
           <p className="mt-2 text-sm text-slate">No lines in range.</p>
         ) : (
-          <div className="mt-2 overflow-x-auto rounded-md border border-border/60">
+          <div className="mt-2 overflow-x-auto rounded-md border border-border/70 bg-card shadow-sm">
             <table className="w-full min-w-[36rem] text-left text-sm">
               <thead>
-                <tr className="border-b border-border/60 text-[11px] uppercase tracking-wide text-slate">
+                <tr className="border-b border-border/60 bg-card text-[11px] uppercase tracking-wide text-slate">
                   <th className="px-3 py-2 font-medium">Date</th>
                   <th className="px-3 py-2 font-medium">Person</th>
                   <th className="px-3 py-2 font-medium">Description</th>
@@ -192,7 +210,7 @@ export function CrDetailPanel({
                 {data.recentLines.map((line) => (
                   <tr
                     key={line.id}
-                    className="border-b border-border/40 last:border-b-0"
+                    className="border-b border-border/40 bg-card last:border-b-0"
                   >
                     <td className="px-3 py-2 tabular-nums text-slate">
                       {formatDisplayDate(line.date)}

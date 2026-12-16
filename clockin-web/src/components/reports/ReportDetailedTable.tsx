@@ -24,6 +24,8 @@ export function ReportDetailedTable({
     {
       id: 'date',
       header: 'Date',
+      className: 'min-w-[6.5rem] whitespace-nowrap',
+      headerClassName: 'min-w-[6.5rem]',
       cell: (row) => (
         <span className="tabular-nums text-slate">
           {formatDisplayDate(String(row.entryDate))}
@@ -33,6 +35,8 @@ export function ReportDetailedTable({
     {
       id: 'person',
       header: 'Person',
+      className: 'min-w-[8rem]',
+      headerClassName: 'min-w-[8rem]',
       cell: (row) => (
         <span className="truncate text-ink">
           {row.userName || row.userEmail}
@@ -42,6 +46,8 @@ export function ReportDetailedTable({
     {
       id: 'client',
       header: 'Client',
+      className: 'min-w-[8rem]',
+      headerClassName: 'min-w-[8rem]',
       cell: (row) => (
         <span className="truncate text-slate">{row.clientName || '—'}</span>
       ),
@@ -49,6 +55,8 @@ export function ReportDetailedTable({
     {
       id: 'project',
       header: 'Project',
+      className: 'min-w-[8rem]',
+      headerClassName: 'min-w-[8rem]',
       cell: (row) => (
         <span className="truncate text-slate">{row.projectName || '—'}</span>
       ),
@@ -56,6 +64,8 @@ export function ReportDetailedTable({
     {
       id: 'task',
       header: 'Task',
+      className: 'min-w-[8rem]',
+      headerClassName: 'min-w-[8rem]',
       cell: (row) => (
         <span className="truncate text-slate">{row.taskName || '—'}</span>
       ),
@@ -63,6 +73,8 @@ export function ReportDetailedTable({
     {
       id: 'duration',
       header: 'Duration',
+      className: 'min-w-[5rem] whitespace-nowrap',
+      headerClassName: 'min-w-[5rem]',
       cell: (row) => (
         <span className="tabular-nums text-ink">
           {formatHoursMinutes(row.durationMinutes)}
@@ -72,6 +84,8 @@ export function ReportDetailedTable({
     {
       id: 'billable',
       header: 'Billable',
+      className: 'min-w-[4.5rem] whitespace-nowrap',
+      headerClassName: 'min-w-[4.5rem]',
       cell: (row) =>
         row.billable ? (
           <span className="text-sm text-success">Yes</span>
@@ -86,8 +100,10 @@ export function ReportDetailedTable({
       {
         id: 'revenue',
         header: 'Revenue',
+        className: 'min-w-[6.5rem] whitespace-nowrap',
+        headerClassName: 'min-w-[6.5rem]',
         cell: (row) => (
-          <span className="tabular-nums text-slate">
+          <span className="whitespace-nowrap tabular-nums text-slate">
             {row.unrated ? (
               <span title="No billable rate on this date">Unrated</span>
             ) : (
@@ -99,18 +115,20 @@ export function ReportDetailedTable({
       {
         id: 'rate',
         header: 'Rate',
+        className: 'min-w-[7.5rem] whitespace-nowrap',
+        headerClassName: 'min-w-[7.5rem]',
         cell: (row) => {
           if (!row.billableRate) {
             return <span className="text-xs text-slate">—</span>;
           }
           const scope = rateScopeLabel(row.rateScope);
           return (
-            <span className="text-xs text-slate">
-              <span className="tabular-nums text-ink">
+            <span className="block whitespace-nowrap">
+              <span className="block tabular-nums text-ink">
                 {row.billableRate}/h
               </span>
               {scope ? (
-                <span className="text-slate"> · {scope}</span>
+                <span className="block text-xs text-slate">{scope}</span>
               ) : null}
             </span>
           );

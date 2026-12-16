@@ -331,14 +331,12 @@ export function UtilisationPanel({
           </h2>
           <InfoTip title="Utilisation">
             <p>
-              Available hours = planned hours − leave days × 8. Utilisation =
-              approved tracked hours ÷ available × 100.
+              Available = planned hours minus leave days × 8. Utilisation =
+              approved tracked hours ÷ available.
             </p>
             <p>
-              Planned hours are set in Settings for the month. Leave days are
-              entered on Team. Department, person, and manager narrow who
-              appears. Client or project only changes tracked hours (planned
-              and leave stay full-month).
+              Client or project filters only change tracked hours — who appears
+              in the list stays the same.
             </p>
           </InfoTip>
         </div>

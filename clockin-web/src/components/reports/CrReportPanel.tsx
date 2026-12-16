@@ -1,6 +1,12 @@
 'use client';
 
-import { Fragment, useMemo, useState } from 'react';
+import {
+  Fragment,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import Link from 'next/link';
 import { ResponsiveBar } from '@nivo/bar';
 import { ResponsivePie } from '@nivo/pie';
@@ -61,20 +67,20 @@ function marginSignal(row: CrReportTicketRow): {
   className: string;
 } {
   if (row.crValue == null || row.cost == null) {
-    return { text: '—', className: 'text-slate' };
+    return { text: '—', className: 'bg-muted text-slate' };
   }
   const value = Number(row.crValue);
   const cost = Number(row.cost);
   if (!Number.isFinite(value) || !Number.isFinite(cost)) {
-    return { text: '—', className: 'text-slate' };
+    return { text: '—', className: 'bg-muted text-slate' };
   }
   if (cost > value) {
-    return { text: 'Overrun', className: 'text-coral' };
+    return { text: 'Overrun', className: 'bg-coral/15 text-coral' };
   }
   if (value > 0 && cost / value >= 0.85) {
-    return { text: 'Thin', className: 'text-amber-700' };
+    return { text: 'Thin', className: 'bg-amber-100 text-amber-800' };
   }
-  return { text: 'Healthy', className: 'text-success' };
+  return { text: 'Healthy', className: 'bg-success/10 text-success' };
 }
 
 function profitMetric(
@@ -101,12 +107,24 @@ export function CrReportPanel({ report }: CrReportPanelProps) {
   const currency = report.currency;
   const { kpis } = report;
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const tableScrollRef = useRef<HTMLDivElement>(null);
+  const [scrollPortWidth, setScrollPortWidth] = useState(0);
   const [personCtrl, setPersonCtrl] = useState<ChartControlsValue>(() =>
     defaultChartControls(commercial ? 'margin' : 'hours'),
   );
   const [deptCtrl, setDeptCtrl] = useState<ChartControlsValue>(() =>
     defaultChartControls(commercial ? 'margin' : 'hours'),
   );
+
+  useEffect(() => {
+    const el = tableScrollRef.current;
+    if (!el) return;
+    const sync = () => setScrollPortWidth(el.clientWidth);
+    sync();
+    const ro = new ResizeObserver(sync);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
   const resetKey = `${report.dateFrom}|${report.dateTo}|${report.tickets.length}`;
   const { page, setPage, pageRows, total, totalPages, pageSize } =
@@ -208,31 +226,19 @@ export function CrReportPanel({ report }: CrReportPanelProps) {
     <div className="space-y-6">
       <div className="flex items-start gap-2">
         <p className="text-sm text-slate">
-          {commercial
-            ? 'CR values for tickets opened in range; aging for still-open CRs; profit from approved time on Change Requests.'
-            : 'Counts and hours for Change Requests. Money needs rate access.'}
+          CR value, aging, and approved hours for the range.
         </p>
         <InfoTip title="How the CR dashboard works" align="end">
           <p>
-            <strong className="font-medium text-ink">Value cards</strong> use
-            Change Requests opened in the date range.
+            Value cards count Change Requests opened in the date range.
           </p>
           <p>
-            <strong className="font-medium text-ink">Aging</strong> shows
-            still-open CRs (not closed/resolved), regardless of open date.
+            Aging is for CRs still open, whatever day they were opened.
           </p>
           <p>
-            <strong className="font-medium text-ink">Hours &amp; profit</strong>{' '}
-            use approved time logged in the range on CR tickets. Person filter
-            scopes time only.
+            Hours and profit use approved time on those CRs in the range.
+            Filtering by person only changes the hours side.
           </p>
-          {commercial ? (
-            <p>
-              Sold value vs cost compares CR value to cost of approved hours.
-              Revenue/cost by person and department use the same rate rules as
-              Summary.
-            </p>
-          ) : null}
         </InfoTip>
       </div>
 
@@ -563,6 +569,7 @@ export function CrReportPanel({ report }: CrReportPanelProps) {
 
       <div
         id="cr-tickets-table"
+        ref={tableScrollRef}
         className="overflow-x-auto rounded-lg border border-border/80 bg-card"
       >
         <div className="border-b border-border/60 px-4 py-3">
@@ -671,20 +678,45 @@ export function CrReportPanel({ report }: CrReportPanelProps) {
                                 ? formatMoney(row.marginVsValue, currency)
                                 : '—'}
                             </td>
-                            <td
-                              className={`px-3 py-2.5 text-xs font-medium ${signal.className}`}
-                            >
-                              {signal.text}
+                            <td className="px-3 py-2.5 whitespace-nowrap">
+                              {signal.text === '—' ? (
+                                <span className="text-slate">—</span>
+                              ) : (
+                                <span
+                                  className={`inline-flex rounded-full px-2 py-0.5 text-xs font-medium ${signal.className}`}
+                                >
+                                  {signal.text}
+                                </span>
+                              )}
                             </td>
                           </>
                         ) : null}
                       </tr>
-                      <ExpandDetailRow colSpan={colSpan} open={open}>
-                        <CrDetailPanel
-                          ticketId={row.id}
-                          dateFrom={report.dateFrom}
-                          dateTo={report.dateTo}
-                        />
+                      <ExpandDetailRow
+                        colSpan={colSpan}
+                        open={open}
+                        className="!border-coral/20 !bg-coral-tint"
+                        cellClassName="p-0"
+                      >
+                        <div
+                          className="sticky left-0 z-20 box-border border-t border-coral/30 bg-coral-tint"
+                          style={
+                            scrollPortWidth > 0
+                              ? { width: scrollPortWidth }
+                              : undefined
+                          }
+                        >
+                          <div className="px-4 py-2 pl-12">
+                            <p className="mb-1.5 text-[11px] font-medium uppercase tracking-wide text-coral">
+                              Details for {row.reference}
+                            </p>
+                            <CrDetailPanel
+                              ticketId={row.id}
+                              dateFrom={report.dateFrom}
+                              dateTo={report.dateTo}
+                            />
+                          </div>
+                        </div>
                       </ExpandDetailRow>
                     </Fragment>
                   );

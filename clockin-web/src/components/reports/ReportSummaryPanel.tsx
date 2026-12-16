@@ -144,15 +144,30 @@ function billablePct(billable: number, total: number): number {
 function metricHint(metric: PerformanceMetric): string {
   switch (metric) {
     case 'approved':
-      return 'Ranked by approved hours in this range.';
+      return 'Ranks by approved hours.';
     case 'billable':
-      return 'Ranked by approved billable hours in this range.';
+      return 'Ranks by billable approved hours.';
     case 'utilisation':
-      return 'Ranked by utilisation % for the To date’s month.';
+      return 'Ranks by how full people are this month.';
     case 'profitability':
-      return 'Ranked by margin (revenue − cost) on approved time.';
+      return 'Ranks by margin (revenue minus cost).';
     default:
       return '';
+  }
+}
+
+function hoursSortHint(sort: string): string {
+  switch (sort) {
+    case 'billable':
+      return 'Bars show the top groups by billable hours.';
+    case 'nonBillable':
+      return 'Bars show the top groups by non-billable hours.';
+    case 'revenue':
+      return 'Bars show the top groups by revenue.';
+    case 'margin':
+      return 'Bars show the top groups by margin.';
+    default:
+      return 'Bars show the top groups by total approved hours.';
   }
 }
 
@@ -587,24 +602,14 @@ export function ReportSummaryPanel({
             : 'Summary of approved hours for the selected range.'}
         </p>
         <InfoTip title="How this summary works" align="end">
+          <p>Only approved time counts here.</p>
           {commercial ? (
-            <>
-              <p>
-                Only <strong className="font-medium text-ink">approved</strong>{' '}
-                time counts. Draft, submitted, and rejected lines are excluded.
-              </p>
-              <p>
-                Revenue = approved billable × bill rate. Cost = approved hours ×
-                cost rate. Margin = revenue − cost.
-              </p>
-            </>
-          ) : (
             <p>
-              Team performance uses{' '}
-              <strong className="font-medium text-ink">approved hours</strong>{' '}
-              only. Revenue, cost, and margin need rate access — ask an
-              admin/owner.
+              Revenue is billable hours × bill rate. Cost is hours × cost rate.
+              Margin is revenue minus cost.
             </p>
+          ) : (
+            <p>Money columns appear when you can see rates.</p>
           )}
         </InfoTip>
       </div>
@@ -808,8 +813,7 @@ export function ReportSummaryPanel({
               Top performance
             </h2>
             <p className="mt-1 text-sm text-slate">
-              Ranked departments and people for the selected metric (top/bottom
-              7).
+              Best (or lowest) departments and people — top or bottom 7.
             </p>
           </div>
           <div className="flex flex-wrap items-end gap-2">
@@ -904,17 +908,16 @@ export function ReportSummaryPanel({
               </h2>
               <InfoTip title={`Hours by ${groupBy}`}>
                 <p>
-                  Groups by approved hours (billable + non-billable stacked)
+                  Approved hours grouped by {groupBy}
                   {reconcile
-                    ? ` · ${reconcile.lineCount} line${reconcile.lineCount === 1 ? '' : 's'}`
+                    ? ` (${reconcile.lineCount} line${reconcile.lineCount === 1 ? '' : 's'})`
                     : ''}
                   .
                 </p>
                 {groupBy === 'department' ? (
                   <p>
-                    People in multiple departments appear in each department
-                    row. Org approved totals still count each time line once, so
-                    department rows can sum above the org total.
+                    Someone in two departments appears in both. Totals at the top
+                    still count each hour once.
                   </p>
                 ) : null}
               </InfoTip>
@@ -925,6 +928,9 @@ export function ReportSummaryPanel({
               sortOptions={hoursSortOptions}
             />
           </div>
+          <p className="mt-1 text-xs text-slate">
+            {hoursSortHint(hoursCtrl.sort)}
+          </p>
           {groupChartSelected.bars.length === 0 ? (
             <p className="mt-8 text-sm text-slate">
               No approved time lines in this range.

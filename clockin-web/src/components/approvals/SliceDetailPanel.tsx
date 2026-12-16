@@ -7,6 +7,9 @@ import { formatHoursMinutes } from '@/lib/format-duration';
 import { getErrorMessage } from '@/lib/get-error-message';
 import type { SliceDetailResponse } from '@/types/api';
 
+const LINES_PREVIEW = 20;
+const HISTORY_PREVIEW = 10;
+
 type SliceDetailPanelProps = {
   /** Absolute API path, e.g. `/timesheets/approvals-log/${id}` or `/reports/approvals/${id}` */
   detailPath: string;
@@ -19,12 +22,16 @@ export function SliceDetailPanel({ detailPath }: SliceDetailPanelProps) {
   const [data, setData] = useState<SliceDetailResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [showAllLines, setShowAllLines] = useState(false);
+  const [showAllHistory, setShowAllHistory] = useState(false);
 
   useEffect(() => {
     const controller = new AbortController();
     setLoading(true);
     setError(null);
     setData(null);
+    setShowAllLines(false);
+    setShowAllHistory(false);
     void api<SliceDetailResponse>(detailPath, { signal: controller.signal })
       .then((res) => {
         if (!controller.signal.aborted) setData(res);
@@ -49,9 +56,16 @@ export function SliceDetailPanel({ detailPath }: SliceDetailPanelProps) {
     return <p className="text-sm text-slate">No details available.</p>;
   }
 
+  const visibleLines = showAllLines
+    ? data.lines
+    : data.lines.slice(0, LINES_PREVIEW);
+  const visibleHistory = showAllHistory
+    ? data.history
+    : data.history.slice(0, HISTORY_PREVIEW);
+
   return (
     <div className="space-y-4">
-      <div className="grid gap-3 sm:grid-cols-3">
+      <div className="grid gap-3 rounded-md border border-border/70 bg-card px-3 py-3 shadow-sm sm:grid-cols-3">
         <div>
           <p className="text-[11px] uppercase tracking-wide text-slate">
             Client
@@ -83,43 +97,54 @@ export function SliceDetailPanel({ detailPath }: SliceDetailPanelProps) {
         {data.lines.length === 0 ? (
           <p className="mt-2 text-sm text-slate">No submitted lines.</p>
         ) : (
-          <div className="mt-2 overflow-x-auto rounded-md border border-border/60">
-            <table className="w-full min-w-[36rem] text-left text-sm">
-              <thead>
-                <tr className="border-b border-border/60 text-[11px] uppercase tracking-wide text-slate">
-                  <th className="px-3 py-2 font-medium">Date</th>
-                  <th className="px-3 py-2 font-medium">Task / Ticket</th>
-                  <th className="px-3 py-2 font-medium">Description</th>
-                  <th className="px-3 py-2 font-medium text-right">Hours</th>
-                  <th className="px-3 py-2 font-medium">Status</th>
-                </tr>
-              </thead>
-              <tbody>
-                {data.lines.map((line) => (
-                  <tr
-                    key={line.id}
-                    className="border-b border-border/40 last:border-b-0"
-                  >
-                    <td className="px-3 py-2 tabular-nums text-slate">
-                      {formatDisplayDate(line.date)}
-                    </td>
-                    <td className="px-3 py-2 text-navy">
-                      {line.taskName || line.ticketRef || '—'}
-                    </td>
-                    <td className="px-3 py-2 text-slate">
-                      {line.description || '—'}
-                    </td>
-                    <td className="px-3 py-2 text-right tabular-nums text-navy">
-                      {formatHoursMinutes(line.minutes)}
-                    </td>
-                    <td className="px-3 py-2 capitalize text-slate">
-                      {line.status}
-                    </td>
+          <>
+            <div className="mt-2 overflow-x-auto rounded-md border border-border/70 bg-card shadow-sm">
+              <table className="w-full min-w-[36rem] text-left text-sm">
+                <thead>
+                  <tr className="border-b border-border/60 bg-card text-[11px] uppercase tracking-wide text-slate">
+                    <th className="px-3 py-2 font-medium">Date</th>
+                    <th className="px-3 py-2 font-medium">Task / Ticket</th>
+                    <th className="px-3 py-2 font-medium">Description</th>
+                    <th className="px-3 py-2 font-medium text-right">Hours</th>
+                    <th className="px-3 py-2 font-medium">Status</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody>
+                  {visibleLines.map((line) => (
+                    <tr
+                      key={line.id}
+                      className="border-b border-border/40 bg-card last:border-b-0"
+                    >
+                      <td className="px-3 py-2 tabular-nums text-slate">
+                        {formatDisplayDate(line.date)}
+                      </td>
+                      <td className="px-3 py-2 text-navy">
+                        {line.taskName || line.ticketRef || '—'}
+                      </td>
+                      <td className="px-3 py-2 text-slate">
+                        {line.description || '—'}
+                      </td>
+                      <td className="px-3 py-2 text-right tabular-nums text-navy">
+                        {formatHoursMinutes(line.minutes)}
+                      </td>
+                      <td className="px-3 py-2 capitalize text-slate">
+                        {line.status}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            {!showAllLines && data.lines.length > LINES_PREVIEW ? (
+              <button
+                type="button"
+                className="mt-2 text-sm font-medium text-coral hover:underline"
+                onClick={() => setShowAllLines(true)}
+              >
+                Show all ({data.lines.length})
+              </button>
+            ) : null}
+          </>
         )}
       </div>
 
@@ -130,31 +155,42 @@ export function SliceDetailPanel({ detailPath }: SliceDetailPanelProps) {
         {data.history.length === 0 ? (
           <p className="mt-2 text-sm text-slate">No decisions yet.</p>
         ) : (
-          <ul className="mt-2 space-y-2">
-            {data.history.map((h, i) => (
-              <li
-                key={`${h.decision}-${h.decidedAt ?? i}`}
-                className="rounded-md border border-border/60 bg-card px-3 py-2 text-sm"
+          <>
+            <ul className="mt-2 space-y-2">
+              {visibleHistory.map((h, i) => (
+                <li
+                  key={`${h.decision}-${h.decidedAt ?? i}`}
+                  className="rounded-md border border-border/70 bg-card px-3 py-2 text-sm shadow-sm"
+                >
+                  <div className="flex flex-wrap items-baseline justify-between gap-2">
+                    <span className="font-medium capitalize text-navy">
+                      {h.decision}
+                    </span>
+                    <span className="tabular-nums text-xs text-slate">
+                      {h.decidedAt
+                        ? new Date(h.decidedAt).toLocaleString()
+                        : '—'}
+                    </span>
+                  </div>
+                  <p className="mt-0.5 text-slate">
+                    {h.approverName || 'Unknown approver'}
+                  </p>
+                  {h.reason ? (
+                    <p className="mt-1 text-sm text-ink">{h.reason}</p>
+                  ) : null}
+                </li>
+              ))}
+            </ul>
+            {!showAllHistory && data.history.length > HISTORY_PREVIEW ? (
+              <button
+                type="button"
+                className="mt-2 text-sm font-medium text-coral hover:underline"
+                onClick={() => setShowAllHistory(true)}
               >
-                <div className="flex flex-wrap items-baseline justify-between gap-2">
-                  <span className="font-medium capitalize text-navy">
-                    {h.decision}
-                  </span>
-                  <span className="tabular-nums text-xs text-slate">
-                    {h.decidedAt
-                      ? new Date(h.decidedAt).toLocaleString()
-                      : '—'}
-                  </span>
-                </div>
-                <p className="mt-0.5 text-slate">
-                  {h.approverName || 'Unknown approver'}
-                </p>
-                {h.reason ? (
-                  <p className="mt-1 text-sm text-ink">{h.reason}</p>
-                ) : null}
-              </li>
-            ))}
-          </ul>
+                Show all ({data.history.length})
+              </button>
+            ) : null}
+          </>
         )}
       </div>
     </div>

@@ -49,6 +49,8 @@ type ExpandDetailRowProps = {
   open: boolean;
   children: ReactNode;
   className?: string;
+  /** Optional classes for the detail cell (defaults to px-4 py-3). */
+  cellClassName?: string;
 };
 
 /** Full-width detail row under an expandable table row. */
@@ -57,11 +59,15 @@ export function ExpandDetailRow({
   open,
   children,
   className,
+  cellClassName,
 }: ExpandDetailRowProps) {
   if (!open) return null;
   return (
     <tr className={cn('border-b border-navy/10 bg-paper/60', className)}>
-      <td colSpan={colSpan} className="px-4 py-3">
+      <td
+        colSpan={colSpan}
+        className={cellClassName ?? 'px-4 py-3'}
+      >
         {children}
       </td>
     </tr>

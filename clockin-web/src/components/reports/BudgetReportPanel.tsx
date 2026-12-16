@@ -1,6 +1,12 @@
 'use client';
 
-import { Fragment, useMemo, useState } from 'react';
+import {
+  Fragment,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { ResponsiveBar } from '@nivo/bar';
 import { Stat } from '@/app/(app)/dashboard/Stat';
 import {
@@ -61,12 +67,12 @@ function signalLabel(signal: BudgetReportProjectRow['burnSignal']) {
       };
     case 'watch':
       return {
-        text: 'Watch',
+        text: 'Needs attention',
         className: 'bg-amber-100 text-amber-800',
       };
     case 'overrunning':
       return {
-        text: 'Overrunning',
+        text: 'Over budget pace',
         className: 'bg-coral/15 text-coral',
       };
     default:
@@ -74,14 +80,13 @@ function signalLabel(signal: BudgetReportProjectRow['burnSignal']) {
   }
 }
 
-function rowFlags(row: BudgetReportProjectRow): string {
-  if (row.budgetHours == null && row.budgetValue == null) return 'No budget set';
-  const parts = [
+function rowFlagLabels(row: BudgetReportProjectRow): string[] {
+  if (row.budgetHours == null && row.budgetValue == null) return ['No budget'];
+  return [
     row.overBudgetEstimate ? 'Over estimate' : null,
     row.overBudgetActual ? 'Over budget' : null,
     row.tasks.some((t) => t.underEstimate) ? 'Under-estimate tasks' : null,
-  ].filter(Boolean);
-  return parts.length > 0 ? parts.join(' · ') : '—';
+  ].filter((x): x is string => Boolean(x));
 }
 
 function budgetChartMetric(
@@ -110,6 +115,18 @@ export function BudgetReportPanel({ report }: BudgetReportPanelProps) {
     defaultChartControls('risk'),
   );
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const tableScrollRef = useRef<HTMLDivElement>(null);
+  const [scrollPortWidth, setScrollPortWidth] = useState(0);
+
+  useEffect(() => {
+    const el = tableScrollRef.current;
+    if (!el) return;
+    const sync = () => setScrollPortWidth(el.clientWidth);
+    sync();
+    const ro = new ResizeObserver(sync);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
   const withBudget = useMemo(
     () => report.projects.filter((p) => p.budgetHours != null),
@@ -203,7 +220,7 @@ export function BudgetReportPanel({ report }: BudgetReportPanelProps) {
 
   const signalHint =
     kpis.onTrack + kpis.watch + kpis.overrunning > 0
-      ? `${kpis.onTrack} on track · ${kpis.watch} watch · ${kpis.overrunning} overrunning`
+      ? `${kpis.onTrack} on track · ${kpis.watch} needs attention · ${kpis.overrunning} over budget pace`
       : 'Needs start/end dates and a budget';
 
   return (
@@ -213,20 +230,13 @@ export function BudgetReportPanel({ report }: BudgetReportPanelProps) {
           Budget burn vs timeline for projects in this range (
           {report.entryStatus} time).
         </p>
-        <InfoTip title="Budget burn vs timeline" align="end">
+        <InfoTip title="How to read this" align="end">
           <p>
-            Actual hours use{' '}
-            <strong className="font-medium text-ink">{report.entryStatus}</strong>{' '}
-            time in the selected date range.
+            Burn % = share of the hour budget used so far. Timeline % = share of
+            the project dates that have passed.
           </p>
           <p>
-            Burn % is hours used versus the project budget. Timeline % is how far
-            the project has moved from start to end (as of the To date).
-          </p>
-          <p>
-            Watch means spending is ahead of the calendar. Overrunning means
-            spending is much further ahead, or the project is already over
-            budget.
+            If burn is clearly ahead of timeline, the Signal column flags it.
           </p>
         </InfoTip>
       </div>
@@ -271,10 +281,7 @@ export function BudgetReportPanel({ report }: BudgetReportPanelProps) {
               />
               <div className="absolute right-0 top-0">
                 <InfoTip title="Over budget" align="end">
-                  <p>
-                    How many projects have actual hours above their budget in
-                    this range.
-                  </p>
+                  <p>How many projects have used more hours than their budget.</p>
                 </InfoTip>
               </div>
             </div>
@@ -285,18 +292,27 @@ export function BudgetReportPanel({ report }: BudgetReportPanelProps) {
                 hint={signalHint}
               />
               <div className="absolute right-0 top-0">
-                <InfoTip title="Burn signals" align="end">
+                <InfoTip title="Signals" align="end">
                   <p>
-                    Compares hours used (burn %) with how far the project
-                    calendar has progressed (timeline %).
+                    Compares hours used to how far the project calendar has got.
                   </p>
                   <p>
                     <strong className="font-medium text-ink">On track</strong> —
-                    spending stays in line with time left.{' '}
-                    <strong className="font-medium text-ink">Watch</strong> —
-                    spending is ahead of the calendar.{' '}
-                    <strong className="font-medium text-ink">Overrunning</strong>{' '}
-                    — spending is much further ahead, or already over budget.
+                    hours used match the schedule.
+                  </p>
+                  <p>
+                    <strong className="font-medium text-ink">
+                      Needs attention
+                    </strong>{' '}
+                    — hours are being used faster than the schedule (about
+                    10–25% ahead).
+                  </p>
+                  <p>
+                    <strong className="font-medium text-ink">
+                      Over budget pace
+                    </strong>{' '}
+                    — hours are much ahead of the schedule, or the hour budget
+                    is already exceeded.
                   </p>
                 </InfoTip>
               </div>
@@ -332,10 +348,27 @@ export function BudgetReportPanel({ report }: BudgetReportPanelProps) {
               hint={signalHint}
             />
             <div className="absolute right-0 top-0">
-              <InfoTip title="Burn signals" align="end">
+              <InfoTip title="Signals" align="end">
                 <p>
-                  Hour burn % versus timeline % (needs hour budget and
-                  start/end dates).
+                  Compares hours used to how far the project calendar has got.
+                </p>
+                <p>
+                  <strong className="font-medium text-ink">On track</strong> —
+                  hours used match the schedule.
+                </p>
+                <p>
+                  <strong className="font-medium text-ink">
+                    Needs attention
+                  </strong>{' '}
+                  — hours are being used faster than the schedule (about 10–25%
+                  ahead).
+                </p>
+                <p>
+                  <strong className="font-medium text-ink">
+                    Over budget pace
+                  </strong>{' '}
+                  — hours are much ahead of the schedule, or the hour budget is
+                  already exceeded.
                 </p>
               </InfoTip>
             </div>
@@ -447,68 +480,92 @@ export function BudgetReportPanel({ report }: BudgetReportPanelProps) {
             ? 'Hours burn plus commercial value, revenue, cost, and forecast margin.'
             : 'Hours, burn, timeline, and delivery signals.'}
         </p>
-        <div className="mt-4 overflow-x-auto">
+        <div ref={tableScrollRef} className="mt-4 overflow-x-auto">
           <table
-            className={`w-full table-fixed text-sm ${
-              commercial ? 'min-w-[72rem]' : 'min-w-[48rem]'
+            className={`w-full text-sm ${
+              commercial ? 'min-w-[64rem]' : 'min-w-[44rem]'
             }`}
           >
             <thead>
               <tr className="border-b border-border/60 text-xs uppercase tracking-wide text-slate">
-                <th className="w-10 px-2 py-2 font-medium" aria-label="Expand" />
-                <th className="px-3 py-2 text-left font-medium">Project</th>
+                <th
+                  className="sticky left-0 z-10 w-10 bg-card px-2 py-2 font-medium"
+                  aria-label="Expand"
+                />
+                <th className="sticky left-10 z-10 min-w-[16rem] w-[18rem] max-w-[20rem] border-r border-border/60 bg-card px-3 py-2 text-left font-medium">
+                  Project
+                </th>
                 {commercial ? (
                   <>
-                    <th className="px-3 py-2 text-right font-medium">Value</th>
-                    <th className="px-3 py-2 text-right font-medium">Revenue</th>
-                    <th className="px-3 py-2 text-right font-medium">Cost</th>
-                    <th className="px-3 py-2 text-right font-medium">
+                    <th className="whitespace-nowrap px-3 py-2 text-right font-medium">
+                      Value
+                    </th>
+                    <th className="whitespace-nowrap px-3 py-2 text-right font-medium">
+                      Revenue
+                    </th>
+                    <th className="whitespace-nowrap px-3 py-2 text-right font-medium">
+                      Cost
+                    </th>
+                    <th className="whitespace-nowrap px-3 py-2 text-right font-medium">
                       Remaining £
                     </th>
-                    <th className="px-3 py-2 text-right font-medium">
+                    <th className="whitespace-nowrap px-3 py-2 text-right font-medium">
                       Forecast margin
                     </th>
                   </>
                 ) : null}
-                <th className="px-3 py-2 text-right font-medium">
+                <th className="whitespace-nowrap px-3 py-2 text-right font-medium">
                   {commercial ? 'Hours budget' : 'Budget'}
                 </th>
-                <th className="px-3 py-2 text-right font-medium">Actual</th>
-                <th className="px-3 py-2 text-right font-medium">Burn %</th>
-                <th className="px-3 py-2 text-right font-medium">Timeline %</th>
-                <th className="px-3 py-2 text-left font-medium">
+                <th className="whitespace-nowrap px-3 py-2 text-right font-medium">
+                  Actual
+                </th>
+                <th className="whitespace-nowrap px-3 py-2 text-right font-medium">
+                  Burn %
+                </th>
+                <th className="whitespace-nowrap px-3 py-2 text-right font-medium">
+                  Timeline %
+                </th>
+                <th className="whitespace-nowrap px-3 py-2 text-left font-medium">
                   <span className="inline-flex items-center gap-1">
                     Signal
                     <InfoTip title="Signal" align="end">
                       <p>
-                        On track, Watch, or Overrunning from burn versus timeline
-                        (and over budget). Needs budget hours and start/end dates.
+                        Compares hours used to how far the project calendar has
+                        got.
+                      </p>
+                      <p>
+                        <strong className="font-medium text-ink">On track</strong>{' '}
+                        — hours used match the schedule.
+                      </p>
+                      <p>
+                        <strong className="font-medium text-ink">
+                          Needs attention
+                        </strong>{' '}
+                        — hours are being used faster than the schedule (about
+                        10–25% ahead).
+                      </p>
+                      <p>
+                        <strong className="font-medium text-ink">
+                          Over budget pace
+                        </strong>{' '}
+                        — hours are much ahead of the schedule, or the hour
+                        budget is already exceeded.
                       </p>
                     </InfoTip>
                   </span>
                 </th>
-                <th className="px-3 py-2 text-right font-medium">
+                <th className="whitespace-nowrap px-3 py-2 text-right font-medium">
                   {commercial ? 'Hours left' : 'Remaining'}
                 </th>
-                <th className="px-3 py-2 text-left font-medium">
+                <th className="min-w-[9rem] whitespace-nowrap px-3 py-2 text-left font-medium">
                   <span className="inline-flex items-center gap-1">
                     Flags
                     <InfoTip title="Flags" align="end">
                       <p>
-                        <strong className="font-medium text-ink">
-                          Over estimate
-                        </strong>{' '}
-                        — task estimates add up above the project budget.
-                      </p>
-                      <p>
-                        <strong className="font-medium text-ink">Over budget</strong>{' '}
-                        — actual hours exceed budget.
-                      </p>
-                      <p>
-                        <strong className="font-medium text-ink">
-                          Under-estimate tasks
-                        </strong>{' '}
-                        — at least one finished task used less than its estimate.
+                        Extra warnings on the project: no hour budget, estimates
+                        higher than budget, hours already over budget, or a
+                        finished task used fewer hours than planned.
                       </p>
                     </InfoTip>
                   </span>
@@ -522,10 +579,11 @@ export function BudgetReportPanel({ report }: BudgetReportPanelProps) {
                 const rowCurrency = row.currency ?? currency;
                 const open = expanded[row.projectId] ?? false;
                 const canExpand = row.tasks.length > 0;
+                const flags = rowFlagLabels(row);
                 return (
                   <Fragment key={row.projectId}>
                     <tr>
-                      <td className="px-2 py-2.5">
+                      <td className="sticky left-0 z-10 bg-card px-2 py-2.5">
                         {canExpand ? (
                           <ExpandToggle
                             open={open}
@@ -538,9 +596,14 @@ export function BudgetReportPanel({ report }: BudgetReportPanelProps) {
                           />
                         ) : null}
                       </td>
-                      <td className="px-3 py-2.5 text-left">
-                        <p className="font-medium text-ink">{row.projectName}</p>
-                        <p className="text-xs text-slate">
+                      <td className="sticky left-10 z-10 min-w-[16rem] w-[18rem] max-w-[20rem] border-r border-border/60 bg-card px-3 py-2.5 text-left">
+                        <p
+                          className="truncate font-medium text-ink"
+                          title={row.projectName}
+                        >
+                          {row.projectName}
+                        </p>
+                        <p className="truncate text-xs text-slate">
                           {[
                             row.projectCode,
                             row.startDate
@@ -554,20 +617,20 @@ export function BudgetReportPanel({ report }: BudgetReportPanelProps) {
                       </td>
                       {commercial ? (
                         <>
-                          <td className="px-3 py-2.5 text-right tabular-nums text-ink">
+                          <td className="whitespace-nowrap px-3 py-2.5 text-right tabular-nums text-ink">
                             {fmtMoneyCell(row.budgetValue, rowCurrency)}
                           </td>
-                          <td className="px-3 py-2.5 text-right tabular-nums text-ink">
+                          <td className="whitespace-nowrap px-3 py-2.5 text-right tabular-nums text-ink">
                             {fmtMoneyCell(row.recognisedRevenue, rowCurrency)}
                           </td>
-                          <td className="px-3 py-2.5 text-right tabular-nums text-ink">
+                          <td className="whitespace-nowrap px-3 py-2.5 text-right tabular-nums text-ink">
                             {fmtMoneyCell(row.resourceCost, rowCurrency)}
                           </td>
-                          <td className="px-3 py-2.5 text-right tabular-nums text-slate">
+                          <td className="whitespace-nowrap px-3 py-2.5 text-right tabular-nums text-slate">
                             {fmtMoneyCell(row.remainingBudgetValue, rowCurrency)}
                           </td>
                           <td
-                            className={`px-3 py-2.5 text-right tabular-nums ${
+                            className={`whitespace-nowrap px-3 py-2.5 text-right tabular-nums ${
                               row.forecastMargin != null &&
                               Number(row.forecastMargin) < 0
                                 ? 'font-medium text-coral'
@@ -578,11 +641,11 @@ export function BudgetReportPanel({ report }: BudgetReportPanelProps) {
                           </td>
                         </>
                       ) : null}
-                      <td className="px-3 py-2.5 text-right tabular-nums text-ink">
+                      <td className="whitespace-nowrap px-3 py-2.5 text-right tabular-nums text-ink">
                         {fmtHours(row.budgetHours)}
                       </td>
                       <td
-                        className={`px-3 py-2.5 text-right tabular-nums ${
+                        className={`whitespace-nowrap px-3 py-2.5 text-right tabular-nums ${
                           row.overBudgetActual
                             ? 'font-medium text-coral'
                             : 'text-ink'
@@ -590,13 +653,13 @@ export function BudgetReportPanel({ report }: BudgetReportPanelProps) {
                       >
                         {fmtHours(row.actualHours)}
                       </td>
-                      <td className="px-3 py-2.5 text-right tabular-nums text-slate">
+                      <td className="whitespace-nowrap px-3 py-2.5 text-right tabular-nums text-slate">
                         {hasBudget ? fmtPct(row.budgetBurnPct) : '—'}
                       </td>
-                      <td className="px-3 py-2.5 text-right tabular-nums text-slate">
+                      <td className="whitespace-nowrap px-3 py-2.5 text-right tabular-nums text-slate">
                         {hasBudget ? fmtPct(row.timelineElapsedPct) : '—'}
                       </td>
-                      <td className="px-3 py-2.5 text-left">
+                      <td className="whitespace-nowrap px-3 py-2.5 text-left">
                         {hasBudget &&
                         row.burnSignal &&
                         row.burnSignal !== 'unknown' ? (
@@ -609,64 +672,96 @@ export function BudgetReportPanel({ report }: BudgetReportPanelProps) {
                           <span className="text-slate">—</span>
                         )}
                       </td>
-                      <td className="px-3 py-2.5 text-right tabular-nums text-slate">
+                      <td className="whitespace-nowrap px-3 py-2.5 text-right tabular-nums text-slate">
                         {fmtHours(row.remainingBudgetHours)}
                       </td>
-                      <td className="px-3 py-2.5 text-left text-slate">
-                        {rowFlags(row)}
+                      <td className="min-w-[9rem] px-3 py-2.5 text-left">
+                        {flags.length === 0 ? (
+                          <span className="text-slate">—</span>
+                        ) : (
+                          <div className="flex flex-wrap gap-1">
+                            {flags.map((flag) => (
+                              <span
+                                key={flag}
+                                className="inline-flex whitespace-nowrap rounded-full bg-muted px-2 py-0.5 text-xs font-medium text-slate"
+                              >
+                                {flag}
+                              </span>
+                            ))}
+                          </div>
+                        )}
                       </td>
                     </tr>
-                    <ExpandDetailRow colSpan={colSpan} open={open && canExpand}>
-                      <p className="mb-2 text-xs font-medium uppercase tracking-wide text-slate">
-                        Tasks
-                      </p>
-                      <table className="w-full min-w-[28rem] text-sm">
-                        <thead>
-                          <tr className="border-b border-border/50 text-xs uppercase tracking-wide text-slate">
-                            <th className="py-1.5 pr-3 text-left font-medium">
-                              Task
-                            </th>
-                            <th className="py-1.5 pr-3 text-left font-medium">
-                              Status
-                            </th>
-                            <th className="py-1.5 pr-3 text-right font-medium">
-                              Estimate
-                            </th>
-                            <th className="py-1.5 pr-3 text-right font-medium">
-                              Actual
-                            </th>
-                            <th className="py-1.5 text-right font-medium">
-                              Variance
-                            </th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-border/40">
-                          {row.tasks.map((task) => (
-                            <tr key={task.taskId}>
-                              <td className="py-1.5 pr-3 font-medium text-ink">
-                                {task.taskName}
-                                {task.underEstimate ? (
-                                  <span className="ml-2 text-xs font-normal text-slate">
-                                    Under estimate
-                                  </span>
-                                ) : null}
-                              </td>
-                              <td className="py-1.5 pr-3 capitalize text-slate">
-                                {task.status.replace(/_/g, ' ')}
-                              </td>
-                              <td className="py-1.5 pr-3 text-right tabular-nums text-slate">
-                                {fmtHours(task.estimatedHours)}
-                              </td>
-                              <td className="py-1.5 pr-3 text-right tabular-nums text-ink">
-                                {fmtHours(task.actualHours)}
-                              </td>
-                              <td className="py-1.5 text-right tabular-nums text-slate">
-                                {fmtHours(task.varianceHours)}
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
+                    <ExpandDetailRow
+                      colSpan={colSpan}
+                      open={open && canExpand}
+                      className="!border-coral/20 !bg-coral-tint"
+                      cellClassName="p-0"
+                    >
+                      <div
+                        className="sticky left-0 z-20 box-border border-t border-coral/30 bg-coral-tint"
+                        style={
+                          scrollPortWidth > 0
+                            ? { width: scrollPortWidth }
+                            : undefined
+                        }
+                      >
+                        {/* Indent under expand + Project sticky columns */}
+                        <div className="pl-[calc(2.5rem+18rem)] pr-3 pt-1.5 pb-2">
+                          <p className="mb-1 text-[11px] font-medium uppercase tracking-wide text-coral">
+                            Tasks for {row.projectName}
+                          </p>
+                          <div className="overflow-x-auto rounded-md border border-border/70 bg-card shadow-sm">
+                            <table className="w-full min-w-[28rem] text-sm">
+                              <thead>
+                                <tr className="border-b border-border/60 bg-card text-xs uppercase tracking-wide text-slate">
+                                  <th className="sticky left-0 z-[1] min-w-[12rem] bg-card py-1 pr-3 pl-2 text-left font-medium">
+                                    Task
+                                  </th>
+                                  <th className="whitespace-nowrap py-1 pr-3 text-left font-medium">
+                                    Status
+                                  </th>
+                                  <th className="whitespace-nowrap py-1 pr-3 text-right font-medium">
+                                    Estimate
+                                  </th>
+                                  <th className="whitespace-nowrap py-1 pr-3 text-right font-medium">
+                                    Actual
+                                  </th>
+                                  <th className="whitespace-nowrap py-1 pr-2 text-right font-medium">
+                                    Variance
+                                  </th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-border/40">
+                                {row.tasks.map((task) => (
+                                  <tr key={task.taskId} className="bg-card">
+                                    <td className="sticky left-0 z-[1] min-w-[12rem] bg-card py-1 pr-3 pl-2 font-medium text-ink">
+                                      {task.taskName}
+                                      {task.underEstimate ? (
+                                        <span className="ml-2 text-xs font-normal text-slate">
+                                          Under estimate
+                                        </span>
+                                      ) : null}
+                                    </td>
+                                    <td className="whitespace-nowrap py-1 pr-3 capitalize text-slate">
+                                      {task.status.replace(/_/g, ' ')}
+                                    </td>
+                                    <td className="whitespace-nowrap py-1 pr-3 text-right tabular-nums text-slate">
+                                      {fmtHours(task.estimatedHours)}
+                                    </td>
+                                    <td className="whitespace-nowrap py-1 pr-3 text-right tabular-nums text-ink">
+                                      {fmtHours(task.actualHours)}
+                                    </td>
+                                    <td className="whitespace-nowrap py-1 text-right tabular-nums text-slate">
+                                      {fmtHours(task.varianceHours)}
+                                    </td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        </div>
+                      </div>
                     </ExpandDetailRow>
                   </Fragment>
                 );

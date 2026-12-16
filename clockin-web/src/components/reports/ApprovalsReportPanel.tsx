@@ -1,6 +1,12 @@
 'use client';
 
-import { Fragment, useMemo, useState } from 'react';
+import {
+  Fragment,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { ResponsivePie } from '@nivo/pie';
 import { SliceDetailPanel } from '@/components/approvals/SliceDetailPanel';
 import {
@@ -51,6 +57,19 @@ function agingBucket(days: number | null): string {
 
 export function ApprovalsReportPanel({ report }: ApprovalsReportPanelProps) {
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const tableScrollRef = useRef<HTMLDivElement>(null);
+  const [scrollPortWidth, setScrollPortWidth] = useState(0);
+
+  useEffect(() => {
+    const el = tableScrollRef.current;
+    if (!el) return;
+    const sync = () => setScrollPortWidth(el.clientWidth);
+    sync();
+    const ro = new ResizeObserver(sync);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
   const resetKey = `${report.dateFrom}|${report.dateTo}|${report.status}|${report.slices.length}`;
   const { page, setPage, pageRows, total, totalPages, pageSize } =
     useClientPagination(report.slices, { pageSize: 25, resetKey });
@@ -101,8 +120,8 @@ export function ApprovalsReportPanel({ report }: ApprovalsReportPanelProps) {
             <h2 className="text-base font-semibold text-ink">Pipeline</h2>
             <InfoTip title="Approvals pipeline">
               <p>
-                Counts of timesheet period slices in the selected range by
-                status: waiting (submitted), approved, or rejected.
+                How many timesheet items are waiting, approved, or rejected in
+                this range.
               </p>
             </InfoTip>
           </div>
@@ -176,8 +195,7 @@ export function ApprovalsReportPanel({ report }: ApprovalsReportPanelProps) {
             </h2>
             <InfoTip title="Backlog age">
               <p>
-                How long submitted slices have been waiting for a decision,
-                bucketed by days since submission.
+                How long waiting items have sat since they were submitted.
               </p>
             </InfoTip>
           </div>
@@ -210,7 +228,7 @@ export function ApprovalsReportPanel({ report }: ApprovalsReportPanelProps) {
         <p className="text-sm text-slate">No approval slices in this range.</p>
       ) : (
         <div id="approvals-report-table">
-          <div className="overflow-x-auto">
+          <div ref={tableScrollRef} className="overflow-x-auto">
             <table className="w-full min-w-[1100px] border-collapse text-left text-sm">
               <thead>
                 <tr className="border-b border-navy/15 text-xs uppercase tracking-wide text-slate">
@@ -225,7 +243,9 @@ export function ApprovalsReportPanel({ report }: ApprovalsReportPanelProps) {
                   <th className="py-2 pr-3 font-medium">Submitted</th>
                   <th className="py-2 pr-3 font-medium">Decided</th>
                   <th className="py-2 pr-3 font-medium">Decided by</th>
-                  <th className="py-2 font-medium">Days / Reason</th>
+                  <th className="min-w-[9rem] py-2 pl-2 font-medium">
+                    Days / Reason
+                  </th>
                 </tr>
               </thead>
               <tbody>
@@ -294,8 +314,8 @@ export function ApprovalsReportPanel({ report }: ApprovalsReportPanelProps) {
                         <td className="py-3 pr-3 text-slate">
                           {row.decidedByName ?? '—'}
                         </td>
-                        <td className="py-3 text-navy">
-                          <p className="tabular-nums">
+                        <td className="py-3 pl-2 text-navy">
+                          <p className="whitespace-nowrap tabular-nums">
                             {days != null
                               ? row.status === 'submitted'
                                 ? `${days}d waiting`
@@ -304,7 +324,7 @@ export function ApprovalsReportPanel({ report }: ApprovalsReportPanelProps) {
                           </p>
                           {row.reason ? (
                             <p
-                              className="mt-0.5 max-w-[12rem] truncate text-xs text-slate"
+                              className="mt-1 max-w-[14rem] truncate text-xs text-slate"
                               title={row.reason}
                             >
                               {row.reason}
@@ -312,10 +332,29 @@ export function ApprovalsReportPanel({ report }: ApprovalsReportPanelProps) {
                           ) : null}
                         </td>
                       </tr>
-                      <ExpandDetailRow colSpan={colSpan} open={open}>
-                        <SliceDetailPanel
-                          detailPath={`/reports/approvals/${row.sliceId}`}
-                        />
+                      <ExpandDetailRow
+                        colSpan={colSpan}
+                        open={open}
+                        className="!border-coral/20 !bg-coral-tint"
+                        cellClassName="p-0"
+                      >
+                        <div
+                          className="sticky left-0 z-20 box-border border-t border-coral/30 bg-coral-tint"
+                          style={
+                            scrollPortWidth > 0
+                              ? { width: scrollPortWidth }
+                              : undefined
+                          }
+                        >
+                          <div className="px-4 py-2 pl-12">
+                            <p className="mb-1.5 text-[11px] font-medium uppercase tracking-wide text-coral">
+                              Details for {row.memberName}
+                            </p>
+                            <SliceDetailPanel
+                              detailPath={`/reports/approvals/${row.sliceId}`}
+                            />
+                          </div>
+                        </div>
                       </ExpandDetailRow>
                     </Fragment>
                   );

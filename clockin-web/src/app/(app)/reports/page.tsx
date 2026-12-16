@@ -57,6 +57,15 @@ type Tab =
   | 'approvals'
   | 'cr';
 
+const TAB_DESCRIPTIONS: Record<Tab, string> = {
+  summary: 'Approved hours and profitability for the range.',
+  detailed: 'Every approved time line in the range.',
+  utilisation: 'How full people’s months are.',
+  budget: 'Hour burn vs project timeline.',
+  approvals: 'Timesheet approval pipeline.',
+  cr: 'Change Request value, aging, and hours.',
+};
+
 const GROUP_BY_OPTIONS: { value: ReportGroupBy; label: string }[] = [
   { value: 'project', label: 'Project' },
   { value: 'client', label: 'Client' },
@@ -478,7 +487,7 @@ export default function ReportsPage() {
     <div className="mx-auto max-w-6xl space-y-6">
       <PageHeader
         title="Reports"
-        description="Profitability (approved revenue − cost), budget burn vs timeline, and monthly utilisation. Money needs rate:view."
+        description={TAB_DESCRIPTIONS[tab]}
         helpKey="reports"
         actions={
           <Button type="button" variant="secondary" onClick={handleExportCsv}>
@@ -877,8 +886,7 @@ export default function ReportsPage() {
         ) : (
           <>
             <p className="rounded-lg border border-border/80 bg-paper px-4 py-3 text-sm text-slate">
-              Showing <span className="font-medium text-ink">approved time only</span>
-              . Revenue on each line uses the rate effective on the entry date.
+              Only approved time. Revenue uses the rate on the entry date.
             </p>
             <ReportDetailedTable
               rows={detailed.data}

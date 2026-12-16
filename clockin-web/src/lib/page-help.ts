@@ -117,10 +117,9 @@ export const PAGE_HELP: Record<PageHelpKey, PageHelp> = {
   reports: {
     title: 'Reports',
     paragraphs: [
-      'Hours, billable mix, budget burn, utilisation, Change Requests (CR tab), and (when you have rate access) money views.',
-      'Summary order after KPI cards: profitability by Group by, top performance (including margin when you have rate access), billable mix charts, billable by project/task, then client profitability.',
-      'Utilisation uses a calendar month: approved tracked ÷ (planned hours − leave days × 8). Filter by department, person, manager, client, or project. Client/project only affect tracked hours.',
-      'Dates use day/month/year (DD/MM/YYYY) with a calendar picker. Revenue and profitability use approved time only.',
+      'Each tab answers a different question: hours and profit, every time line, how full people are, budget burn, approvals, or Change Requests.',
+      'Only approved time counts in hours and money. Money columns appear when you can see rates.',
+      'Use the filters at the top to narrow the range. Charts show totals for that filter set; tables page through the same data.',
     ],
   },
   settings: {

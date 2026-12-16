@@ -1,13 +1,22 @@
 'use client';
 
-import { useMemo } from 'react';
+import { Fragment, useMemo, useState } from 'react';
 import { ResponsivePie } from '@nivo/pie';
+import { SliceDetailPanel } from '@/components/approvals/SliceDetailPanel';
+import {
+  ExpandDetailRow,
+  ExpandToggle,
+} from '@/components/common/ExpandableRow';
 import { InfoTip } from '@/components/common/InfoTip';
+import { Pagination } from '@/components/common/Pagination';
+import { ChartTooltip } from '@/components/reports/ChartTooltip';
 import {
   formatDisplayDate,
   formatDisplayDateRange,
 } from '@/lib/date-range';
+import { formatHoursMinutes } from '@/lib/format-duration';
 import { CHART_COLORS, nivoTheme } from '@/lib/nivo-theme';
+import { useClientPagination } from '@/lib/use-client-pagination';
 import type { ApprovalsReportResponse } from '@/types/api';
 
 type ApprovalsReportPanelProps = {
@@ -41,6 +50,11 @@ function agingBucket(days: number | null): string {
 }
 
 export function ApprovalsReportPanel({ report }: ApprovalsReportPanelProps) {
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const resetKey = `${report.dateFrom}|${report.dateTo}|${report.status}|${report.slices.length}`;
+  const { page, setPage, pageRows, total, totalPages, pageSize } =
+    useClientPagination(report.slices, { pageSize: 25, resetKey });
+
   const funnelData = useMemo(
     () =>
       [
@@ -77,6 +91,7 @@ export function ApprovalsReportPanel({ report }: ApprovalsReportPanelProps) {
   }, [report.slices]);
 
   const waitingCount = report.counts.submitted;
+  const colSpan = 12;
 
   return (
     <div className="space-y-6">
@@ -106,6 +121,23 @@ export function ApprovalsReportPanel({ report }: ApprovalsReportPanelProps) {
                 enableArcLinkLabels={false}
                 arcLabelsSkipAngle={16}
                 arcLabelsTextColor="#ffffff"
+                tooltip={({ datum }) => (
+                  <ChartTooltip
+                    title={datum.label}
+                    color={String(datum.color)}
+                    rows={[
+                      { label: 'Count', value: String(datum.value) },
+                      {
+                        label: 'Share',
+                        value: `${Math.round(
+                          (Number(datum.value) /
+                            Math.max(1, report.counts.total)) *
+                            100,
+                        )}%`,
+                      },
+                    ]}
+                  />
+                )}
               />
             </div>
           )}
@@ -177,70 +209,127 @@ export function ApprovalsReportPanel({ report }: ApprovalsReportPanelProps) {
       {report.slices.length === 0 ? (
         <p className="text-sm text-slate">No approval slices in this range.</p>
       ) : (
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[900px] border-collapse text-left text-sm">
-            <thead>
-              <tr className="border-b border-navy/15 text-xs uppercase tracking-wide text-slate">
-                <th className="py-2 pr-3 font-medium">Member</th>
-                <th className="py-2 pr-3 font-medium">Project</th>
-                <th className="py-2 pr-3 font-medium">Manager</th>
-                <th className="py-2 pr-3 font-medium">Period</th>
-                <th className="py-2 pr-3 font-medium">Status</th>
-                <th className="py-2 pr-3 font-medium">Submitted</th>
-                <th className="py-2 pr-3 font-medium">Decided</th>
-                <th className="py-2 font-medium">Days</th>
-              </tr>
-            </thead>
-            <tbody>
-              {report.slices.map((row) => {
-                const waiting =
-                  row.status === 'submitted'
-                    ? daysBetween(row.submittedAt, null)
-                    : null;
-                const turnaround =
-                  row.status !== 'submitted'
-                    ? daysBetween(row.submittedAt, row.decidedAt)
-                    : null;
-                const days = waiting ?? turnaround;
-                return (
-                  <tr
-                    key={row.sliceId}
-                    className="border-b border-navy/10 align-top"
-                  >
-                    <td className="py-3 pr-3">
-                      <p className="font-medium text-navy">{row.memberName}</p>
-                      <p className="text-xs text-slate">{row.memberEmail}</p>
-                    </td>
-                    <td className="py-3 pr-3 text-navy">{row.projectName}</td>
-                    <td className="py-3 pr-3 text-slate">
-                      {row.managerName ?? '—'}
-                    </td>
-                    <td className="py-3 pr-3 tabular-nums text-slate">
-                      {row.periodStart && row.periodEnd
-                        ? formatDisplayDateRange(row.periodStart, row.periodEnd)
-                        : '—'}
-                    </td>
-                    <td className="py-3 pr-3 capitalize text-navy">
-                      {statusLabel(row.status)}
-                    </td>
-                    <td className="py-3 pr-3 tabular-nums text-slate">
-                      {formatDate(row.submittedAt)}
-                    </td>
-                    <td className="py-3 pr-3 tabular-nums text-slate">
-                      {formatDate(row.decidedAt)}
-                    </td>
-                    <td className="py-3 tabular-nums text-navy">
-                      {days != null
-                        ? row.status === 'submitted'
-                          ? `${days}d waiting`
-                          : `${days}d turnaround`
-                        : '—'}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+        <div id="approvals-report-table">
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[1100px] border-collapse text-left text-sm">
+              <thead>
+                <tr className="border-b border-navy/15 text-xs uppercase tracking-wide text-slate">
+                  <th className="w-10 py-2 pr-1 font-medium" aria-label="Expand" />
+                  <th className="py-2 pr-3 font-medium">Member</th>
+                  <th className="py-2 pr-3 font-medium">Client</th>
+                  <th className="py-2 pr-3 font-medium">Project</th>
+                  <th className="py-2 pr-3 font-medium">Manager</th>
+                  <th className="py-2 pr-3 font-medium">Period</th>
+                  <th className="py-2 pr-3 font-medium text-right">Hours</th>
+                  <th className="py-2 pr-3 font-medium">Status</th>
+                  <th className="py-2 pr-3 font-medium">Submitted</th>
+                  <th className="py-2 pr-3 font-medium">Decided</th>
+                  <th className="py-2 pr-3 font-medium">Decided by</th>
+                  <th className="py-2 font-medium">Days / Reason</th>
+                </tr>
+              </thead>
+              <tbody>
+                {pageRows.map((row) => {
+                  const waiting =
+                    row.status === 'submitted'
+                      ? daysBetween(row.submittedAt, null)
+                      : null;
+                  const turnaround =
+                    row.status !== 'submitted'
+                      ? daysBetween(row.submittedAt, row.decidedAt)
+                      : null;
+                  const days = waiting ?? turnaround;
+                  const open = expanded[row.sliceId] ?? false;
+                  return (
+                    <Fragment key={row.sliceId}>
+                      <tr className="border-b border-navy/10 align-top">
+                        <td className="py-3 pr-1">
+                          <ExpandToggle
+                            open={open}
+                            onToggle={() =>
+                              setExpanded((prev) => ({
+                                ...prev,
+                                [row.sliceId]: !open,
+                              }))
+                            }
+                          />
+                        </td>
+                        <td className="py-3 pr-3">
+                          <p className="font-medium text-navy">
+                            {row.memberName}
+                          </p>
+                          <p className="text-xs text-slate">
+                            {row.memberEmail}
+                          </p>
+                        </td>
+                        <td className="py-3 pr-3 text-slate">
+                          {row.clientName ?? '—'}
+                        </td>
+                        <td className="py-3 pr-3 text-navy">
+                          {row.projectName}
+                        </td>
+                        <td className="py-3 pr-3 text-slate">
+                          {row.managerName ?? '—'}
+                        </td>
+                        <td className="py-3 pr-3 tabular-nums text-slate">
+                          {row.periodStart && row.periodEnd
+                            ? formatDisplayDateRange(
+                                row.periodStart,
+                                row.periodEnd,
+                              )
+                            : '—'}
+                        </td>
+                        <td className="py-3 pr-3 text-right tabular-nums text-navy">
+                          {formatHoursMinutes(row.durationMinutes ?? 0)}
+                        </td>
+                        <td className="py-3 pr-3 capitalize text-navy">
+                          {statusLabel(row.status)}
+                        </td>
+                        <td className="py-3 pr-3 tabular-nums text-slate">
+                          {formatDate(row.submittedAt)}
+                        </td>
+                        <td className="py-3 pr-3 tabular-nums text-slate">
+                          {formatDate(row.decidedAt)}
+                        </td>
+                        <td className="py-3 pr-3 text-slate">
+                          {row.decidedByName ?? '—'}
+                        </td>
+                        <td className="py-3 text-navy">
+                          <p className="tabular-nums">
+                            {days != null
+                              ? row.status === 'submitted'
+                                ? `${days}d waiting`
+                                : `${days}d turnaround`
+                              : '—'}
+                          </p>
+                          {row.reason ? (
+                            <p
+                              className="mt-0.5 max-w-[12rem] truncate text-xs text-slate"
+                              title={row.reason}
+                            >
+                              {row.reason}
+                            </p>
+                          ) : null}
+                        </td>
+                      </tr>
+                      <ExpandDetailRow colSpan={colSpan} open={open}>
+                        <SliceDetailPanel
+                          detailPath={`/reports/approvals/${row.sliceId}`}
+                        />
+                      </ExpandDetailRow>
+                    </Fragment>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+          <Pagination
+            page={page}
+            totalPages={totalPages}
+            total={total}
+            pageSize={pageSize}
+            onPageChange={setPage}
+          />
         </div>
       )}
     </div>

@@ -5,10 +5,25 @@ import { ResponsiveBar } from '@nivo/bar';
 import { ResponsivePie } from '@nivo/pie';
 import { Stat } from '@/app/(app)/dashboard/Stat';
 import { InfoTip } from '@/components/common/InfoTip';
+import { Pagination } from '@/components/common/Pagination';
+import {
+  ChartControls,
+  ChartFootnote,
+  defaultChartControls,
+  type ChartControlsValue,
+  type ChartSortOption,
+} from '@/components/reports/ChartControls';
+import { ChartTooltip } from '@/components/reports/ChartTooltip';
 import { Select } from '@/components/ui/Select';
+import {
+  selectChartRows,
+  type ChartOrder,
+} from '@/lib/chart-selection';
+import { cn } from '@/lib/cn';
 import { formatHoursMinutes } from '@/lib/format-duration';
 import { formatMoney } from '@/lib/format-money';
 import { CHART_COLORS, nivoTheme } from '@/lib/nivo-theme';
+import { useClientPagination } from '@/lib/use-client-pagination';
 import type {
   Member,
   ReportSummaryGroup,
@@ -42,14 +57,30 @@ type ReportSummaryPanelProps = {
 
 type RankRow = { key: string; label: string; value: number; display: string };
 
+const HOURS_SORT_BASE: ChartSortOption[] = [
+  { value: 'hours', label: 'Total hours' },
+  { value: 'billable', label: 'Billable' },
+  { value: 'nonBillable', label: 'Non-billable' },
+];
+
+const HOURS_SORT_COMMERCIAL: ChartSortOption[] = [
+  ...HOURS_SORT_BASE,
+  { value: 'revenue', label: 'Revenue' },
+  { value: 'margin', label: 'Margin' },
+];
+
 function topByMinutes(
   groups: ReportSummaryGroup[],
   field: 'durationMinutes' | 'billableMinutes',
-  limit = 10,
+  limit = 7,
+  order: ChartOrder = 'top',
 ): RankRow[] {
   return [...groups]
     .filter((g) => (g[field] ?? 0) > 0)
-    .sort((a, b) => (b[field] ?? 0) - (a[field] ?? 0))
+    .sort((a, b) => {
+      const diff = (b[field] ?? 0) - (a[field] ?? 0);
+      return order === 'top' ? diff : -diff;
+    })
     .slice(0, limit)
     .map((g) => ({
       key: g.key,
@@ -67,7 +98,8 @@ function marginNumber(g: ReportSummaryGroup): number | null {
 
 function topByMargin(
   groups: ReportSummaryGroup[],
-  limit = 10,
+  limit = 7,
+  order: ChartOrder = 'top',
 ): RankRow[] {
   return [...groups]
     .map((g) => {
@@ -85,8 +117,23 @@ function topByMargin(
       };
     })
     .filter((r): r is RankRow => r != null)
-    .sort((a, b) => b.value - a.value)
+    .sort((a, b) => (order === 'top' ? b.value - a.value : a.value - b.value))
     .slice(0, limit);
+}
+
+function groupChartMetric(
+  sort: string,
+  g: ReportSummaryGroup,
+): number | null {
+  if (sort === 'billable') return g.billableMinutes;
+  if (sort === 'nonBillable') return g.nonBillableMinutes;
+  if (sort === 'revenue') {
+    return g.revenue != null && g.revenue !== ''
+      ? Number(g.revenue)
+      : null;
+  }
+  if (sort === 'margin') return marginNumber(g);
+  return g.durationMinutes;
 }
 
 function billablePct(billable: number, total: number): number {
@@ -107,6 +154,34 @@ function metricHint(metric: PerformanceMetric): string {
     default:
       return '';
   }
+}
+
+function RankOrderToggle({
+  value,
+  onChange,
+}: {
+  value: ChartOrder;
+  onChange: (order: ChartOrder) => void;
+}) {
+  return (
+    <div className="inline-flex rounded-md border border-border/80 bg-paper p-0.5">
+      {(['top', 'bottom'] as const).map((order) => (
+        <button
+          key={order}
+          type="button"
+          onClick={() => onChange(order)}
+          className={cn(
+            'rounded px-2 py-1 capitalize transition-colors',
+            value === order
+              ? 'bg-card font-medium text-navy shadow-sm'
+              : 'text-slate hover:text-navy',
+          )}
+        >
+          {order}
+        </button>
+      ))}
+    </div>
+  );
 }
 
 function RankList({ rows }: { rows: RankRow[] }) {
@@ -148,12 +223,78 @@ function RankList({ rows }: { rows: RankRow[] }) {
   );
 }
 
+function BillableTable({
+  title,
+  nameHeader,
+  rows,
+  resetKey,
+}: {
+  title: string;
+  nameHeader: string;
+  rows: ReportSummaryGroup[];
+  resetKey: string;
+}) {
+  const { page, setPage, pageRows, total, totalPages, pageSize } =
+    useClientPagination(rows, { pageSize: 10, resetKey });
+
+  return (
+    <div>
+      <h3 className="text-xs font-medium uppercase tracking-wide text-slate">
+        {title}
+      </h3>
+      <div className="mt-2 overflow-x-auto">
+        <table className="w-full min-w-[32rem] table-fixed text-sm">
+          <thead>
+            <tr className="border-b border-border/60 text-xs uppercase tracking-wide text-slate">
+              <th className="px-3 py-2 text-left font-medium">{nameHeader}</th>
+              <th className="px-3 py-2 text-right font-medium">Billable</th>
+              <th className="px-3 py-2 text-right font-medium">Non-billable</th>
+              <th className="px-3 py-2 text-right font-medium">Total</th>
+              <th className="px-3 py-2 text-right font-medium">Billable %</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-border/50">
+            {pageRows.map((g) => (
+              <tr key={g.key}>
+                <td className="px-3 py-2 text-left font-medium text-ink">
+                  {g.label || 'Unassigned'}
+                </td>
+                <td className="px-3 py-2 text-right tabular-nums text-coral">
+                  {formatHoursMinutes(g.billableMinutes)}
+                </td>
+                <td className="px-3 py-2 text-right tabular-nums text-navy">
+                  {formatHoursMinutes(g.nonBillableMinutes)}
+                </td>
+                <td className="px-3 py-2 text-right tabular-nums text-ink">
+                  {formatHoursMinutes(g.durationMinutes)}
+                </td>
+                <td className="px-3 py-2 text-right tabular-nums text-slate">
+                  {billablePct(g.billableMinutes, g.durationMinutes)}%
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <Pagination
+        page={page}
+        totalPages={totalPages}
+        total={total}
+        pageSize={pageSize}
+        onPageChange={setPage}
+      />
+    </div>
+  );
+}
+
 function BillableBreakdownSection({
   projectBillableRows,
   taskBillableRows,
+  resetKey,
 }: {
   projectBillableRows: ReportSummaryGroup[];
   taskBillableRows: ReportSummaryGroup[];
+  resetKey: string;
 }) {
   const [open, setOpen] = useState(false);
 
@@ -184,100 +325,20 @@ function BillableBreakdownSection({
       {open ? (
         <div className="mt-4 space-y-4">
           {projectBillableRows.length > 0 ? (
-            <div>
-              <h3 className="text-xs font-medium uppercase tracking-wide text-slate">
-                By project
-              </h3>
-              <div className="mt-2 overflow-x-auto">
-                <table className="w-full min-w-[32rem] table-fixed text-sm">
-                  <thead>
-                    <tr className="border-b border-border/60 text-xs uppercase tracking-wide text-slate">
-                      <th className="px-3 py-2 text-left font-medium">
-                        Project
-                      </th>
-                      <th className="px-3 py-2 text-right font-medium">
-                        Billable
-                      </th>
-                      <th className="px-3 py-2 text-right font-medium">
-                        Non-billable
-                      </th>
-                      <th className="px-3 py-2 text-right font-medium">Total</th>
-                      <th className="px-3 py-2 text-right font-medium">
-                        Billable %
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-border/50">
-                    {projectBillableRows.map((g) => (
-                      <tr key={g.key}>
-                        <td className="px-3 py-2 text-left font-medium text-ink">
-                          {g.label || 'Unassigned'}
-                        </td>
-                        <td className="px-3 py-2 text-right tabular-nums text-coral">
-                          {formatHoursMinutes(g.billableMinutes)}
-                        </td>
-                        <td className="px-3 py-2 text-right tabular-nums text-navy">
-                          {formatHoursMinutes(g.nonBillableMinutes)}
-                        </td>
-                        <td className="px-3 py-2 text-right tabular-nums text-ink">
-                          {formatHoursMinutes(g.durationMinutes)}
-                        </td>
-                        <td className="px-3 py-2 text-right tabular-nums text-slate">
-                          {billablePct(g.billableMinutes, g.durationMinutes)}%
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
+            <BillableTable
+              title="By project"
+              nameHeader="Project"
+              rows={projectBillableRows}
+              resetKey={`${resetKey}|project`}
+            />
           ) : null}
           {taskBillableRows.length > 0 ? (
-            <div>
-              <h3 className="text-xs font-medium uppercase tracking-wide text-slate">
-                By task
-              </h3>
-              <div className="mt-2 overflow-x-auto">
-                <table className="w-full min-w-[32rem] table-fixed text-sm">
-                  <thead>
-                    <tr className="border-b border-border/60 text-xs uppercase tracking-wide text-slate">
-                      <th className="px-3 py-2 text-left font-medium">Task</th>
-                      <th className="px-3 py-2 text-right font-medium">
-                        Billable
-                      </th>
-                      <th className="px-3 py-2 text-right font-medium">
-                        Non-billable
-                      </th>
-                      <th className="px-3 py-2 text-right font-medium">Total</th>
-                      <th className="px-3 py-2 text-right font-medium">
-                        Billable %
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-border/50">
-                    {taskBillableRows.map((g) => (
-                      <tr key={g.key}>
-                        <td className="px-3 py-2 text-left font-medium text-ink">
-                          {g.label || 'Unassigned'}
-                        </td>
-                        <td className="px-3 py-2 text-right tabular-nums text-coral">
-                          {formatHoursMinutes(g.billableMinutes)}
-                        </td>
-                        <td className="px-3 py-2 text-right tabular-nums text-navy">
-                          {formatHoursMinutes(g.nonBillableMinutes)}
-                        </td>
-                        <td className="px-3 py-2 text-right tabular-nums text-ink">
-                          {formatHoursMinutes(g.durationMinutes)}
-                        </td>
-                        <td className="px-3 py-2 text-right tabular-nums text-slate">
-                          {billablePct(g.billableMinutes, g.durationMinutes)}%
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
+            <BillableTable
+              title="By task"
+              nameHeader="Task"
+              rows={taskBillableRows}
+              resetKey={`${resetKey}|task`}
+            />
           ) : null}
         </div>
       ) : null}
@@ -296,6 +357,10 @@ export function ReportSummaryPanel({
   members = [],
 }: ReportSummaryPanelProps) {
   const [metric, setMetric] = useState<PerformanceMetric>('approved');
+  const [rankOrder, setRankOrder] = useState<ChartOrder>('top');
+  const [hoursCtrl, setHoursCtrl] = useState<ChartControlsValue>(() =>
+    defaultChartControls('hours'),
+  );
   const { totals, groups, groupBy, reconcile } = report;
   const commercial = report.commercial === true;
   const showProfitability =
@@ -307,12 +372,22 @@ export function ReportSummaryPanel({
   const unratedMinutes = commercial ? (totals.unratedBillableMinutes ?? 0) : 0;
   const uncostedMinutes = commercial ? (totals.uncostedMinutes ?? 0) : 0;
   const pendingMinutes = totals.pendingDurationMinutes ?? 0;
+  const resetKey = `${report.dateFrom}|${report.dateTo}|${groupBy}|${groups.length}`;
 
   useEffect(() => {
     if (!commercial && metric === 'profitability') {
       setMetric('approved');
     }
   }, [commercial, metric]);
+
+  useEffect(() => {
+    if (
+      !commercial &&
+      (hoursCtrl.sort === 'revenue' || hoursCtrl.sort === 'margin')
+    ) {
+      setHoursCtrl((prev) => ({ ...prev, sort: 'hours' }));
+    }
+  }, [commercial, hoursCtrl.sort]);
 
   const mixData = useMemo(() => {
     return [
@@ -331,24 +406,26 @@ export function ReportSummaryPanel({
     ].filter((r) => r.value > 0);
   }, [totals.billableMinutes, totals.nonBillableMinutes]);
 
-  const groupChartData = useMemo(
-    () =>
-      [...groups]
-        .sort((a, b) => b.durationMinutes - a.durationMinutes)
-        .slice(0, 12)
-        .map((g) => {
-          const full = g.label || 'Unassigned';
-          const name =
-            full.length > 20 ? `${full.slice(0, 19)}…` : full;
-          return {
-            name,
-            fullName: full,
-            Billable: Number((g.billableMinutes / 60).toFixed(2)),
-            'Non-billable': Number((g.nonBillableMinutes / 60).toFixed(2)),
-          };
-        }),
-    [groups],
-  );
+  const groupChartSelected = useMemo(() => {
+    const selected = selectChartRows(groups, {
+      order: hoursCtrl.order,
+      limit: hoursCtrl.limit,
+      metric: (g) => groupChartMetric(hoursCtrl.sort, g),
+    });
+    return {
+      ...selected,
+      bars: selected.rows.map((g) => {
+        const full = g.label || 'Unassigned';
+        const name = full.length > 20 ? `${full.slice(0, 19)}…` : full;
+        return {
+          name,
+          fullName: full,
+          Billable: Number((g.billableMinutes / 60).toFixed(2)),
+          'Non-billable': Number((g.nonBillableMinutes / 60).toFixed(2)),
+        };
+      }),
+    };
+  }, [groups, hoursCtrl]);
 
   const utilByUserId = useMemo(() => {
     const map = new Map<string, number>();
@@ -364,8 +441,11 @@ export function ReportSummaryPanel({
         .filter(
           (p) => p.utilisationPct != null && Number.isFinite(p.utilisationPct),
         )
-        .sort((a, b) => (b.utilisationPct ?? 0) - (a.utilisationPct ?? 0))
-        .slice(0, 10)
+        .sort((a, b) => {
+          const diff = (b.utilisationPct ?? 0) - (a.utilisationPct ?? 0);
+          return rankOrder === 'top' ? diff : -diff;
+        })
+        .slice(0, 7)
         .map((p) => ({
           key: p.userId,
           label: p.userName || p.userEmail,
@@ -374,13 +454,15 @@ export function ReportSummaryPanel({
         }));
     }
     if (metric === 'profitability') {
-      return topByMargin(userGroups);
+      return topByMargin(userGroups, 7, rankOrder);
     }
     return topByMinutes(
       userGroups,
       metric === 'billable' ? 'billableMinutes' : 'durationMinutes',
+      7,
+      rankOrder,
     );
-  }, [metric, utilisationPeople, userGroups]);
+  }, [metric, utilisationPeople, userGroups, rankOrder]);
 
   const topDepartments = useMemo((): RankRow[] => {
     if (metric === 'utilisation') {
@@ -418,23 +500,39 @@ export function ReportSummaryPanel({
             display: `${avg.toFixed(0)}%`,
           };
         })
-        .sort((a, b) => b.value - a.value)
-        .slice(0, 10);
+        .sort((a, b) =>
+          rankOrder === 'top' ? b.value - a.value : a.value - b.value,
+        )
+        .slice(0, 7);
     }
     if (metric === 'profitability') {
-      return topByMargin(departmentGroups);
+      return topByMargin(departmentGroups, 7, rankOrder);
     }
     return topByMinutes(
       departmentGroups,
       metric === 'billable' ? 'billableMinutes' : 'durationMinutes',
+      7,
+      rankOrder,
     );
-  }, [metric, members, utilByUserId, departmentGroups]);
+  }, [metric, members, utilByUserId, departmentGroups, rankOrder]);
 
   const profitabilityRows = useMemo(
     () =>
       [...groups].sort((a, b) => b.durationMinutes - a.durationMinutes),
     [groups],
   );
+
+  const {
+    page: profitPage,
+    setPage: setProfitPage,
+    pageRows: profitPageRows,
+    total: profitTotal,
+    totalPages: profitTotalPages,
+    pageSize: profitPageSize,
+  } = useClientPagination(profitabilityRows, {
+    pageSize: 25,
+    resetKey: `${resetKey}|profit`,
+  });
 
   const projectBillableRows = useMemo(
     () =>
@@ -463,6 +561,22 @@ export function ReportSummaryPanel({
         return b.durationMinutes - a.durationMinutes;
       });
   }, [clientGroups, commercial]);
+
+  const {
+    page: clientPage,
+    setPage: setClientPage,
+    pageRows: clientPageRows,
+    total: clientTotal,
+    totalPages: clientTotalPages,
+    pageSize: clientPageSize,
+  } = useClientPagination(clientProfitRows, {
+    pageSize: 10,
+    resetKey: `${resetKey}|client`,
+  });
+
+  const hoursSortOptions = commercial
+    ? HOURS_SORT_COMMERCIAL
+    : HOURS_SORT_BASE;
 
   return (
     <div className="space-y-6">
@@ -585,7 +699,10 @@ export function ReportSummaryPanel({
       ) : null}
 
       {profitabilityRows.length > 0 ? (
-        <section className="rounded-lg border border-border/80 bg-card px-5 py-5 sm:px-6 sm:py-6">
+        <section
+          id="summary-profitability-table"
+          className="scroll-mt-4 rounded-lg border border-border/80 bg-card px-5 py-5 sm:px-6 sm:py-6"
+        >
           <div>
             <h2 className="text-base font-semibold tracking-tight text-ink">
               {showProfitability ? 'Profitability' : 'Breakdown'}
@@ -625,7 +742,7 @@ export function ReportSummaryPanel({
                 </tr>
               </thead>
               <tbody className="divide-y divide-border/50">
-                {profitabilityRows.map((group) => {
+                {profitPageRows.map((group) => {
                   const share =
                     totals.durationMinutes > 0
                       ? Math.round(
@@ -674,6 +791,13 @@ export function ReportSummaryPanel({
               </tbody>
             </table>
           </div>
+          <Pagination
+            page={profitPage}
+            totalPages={profitTotalPages}
+            total={profitTotal}
+            pageSize={profitPageSize}
+            onPageChange={setProfitPage}
+          />
         </section>
       ) : null}
 
@@ -684,26 +808,30 @@ export function ReportSummaryPanel({
               Top performance
             </h2>
             <p className="mt-1 text-sm text-slate">
-              Ranked departments and people for the selected metric (top 10).
+              Ranked departments and people for the selected metric (top/bottom
+              7).
             </p>
           </div>
-          <label className="flex flex-col gap-1 text-xs text-slate">
-            Metric
-            <Select
-              className="min-w-[200px]"
-              value={metric}
-              onChange={(e) =>
-                setMetric(e.target.value as PerformanceMetric)
-              }
-            >
-              <option value="approved">Approved hours</option>
-              <option value="billable">Billable hours</option>
-              <option value="utilisation">Utilisation %</option>
-              {commercial ? (
-                <option value="profitability">Profitability (margin)</option>
-              ) : null}
-            </Select>
-          </label>
+          <div className="flex flex-wrap items-end gap-2">
+            <RankOrderToggle value={rankOrder} onChange={setRankOrder} />
+            <label className="flex flex-col gap-1 text-xs text-slate">
+              Metric
+              <Select
+                className="min-w-[200px]"
+                value={metric}
+                onChange={(e) =>
+                  setMetric(e.target.value as PerformanceMetric)
+                }
+              >
+                <option value="approved">Approved hours</option>
+                <option value="billable">Billable hours</option>
+                <option value="utilisation">Utilisation %</option>
+                {commercial ? (
+                  <option value="profitability">Profitability (margin)</option>
+                ) : null}
+              </Select>
+            </label>
+          </div>
         </div>
         <p className="mt-2 text-xs text-slate">{metricHint(metric)}</p>
         <div className="mt-5 grid gap-8 sm:grid-cols-2">
@@ -752,18 +880,16 @@ export function ReportSummaryPanel({
                 arcLabelsTextColor="#ffffff"
                 valueFormat={(v) => formatHoursMinutes(Number(v))}
                 tooltip={({ datum }) => (
-                  <div className="min-w-[10rem] rounded-lg border border-border bg-white px-3 py-2.5 text-sm shadow-[0_4px_16px_rgba(20,20,43,0.12)]">
-                    <div className="flex items-center gap-2 font-medium text-navy">
-                      <span
-                        className="h-2.5 w-2.5 shrink-0 rounded-sm"
-                        style={{ backgroundColor: String(datum.color) }}
-                      />
-                      {datum.label}
-                    </div>
-                    <p className="mt-1.5 tabular-nums text-slate">
-                      {formatHoursMinutes(Number(datum.value))}
-                    </p>
-                  </div>
+                  <ChartTooltip
+                    title={datum.label}
+                    color={String(datum.color)}
+                    rows={[
+                      {
+                        label: 'Hours',
+                        value: formatHoursMinutes(Number(datum.value)),
+                      },
+                    ]}
+                  />
                 )}
               />
             </div>
@@ -771,130 +897,110 @@ export function ReportSummaryPanel({
         </section>
 
         <section className="rounded-lg border border-border/80 bg-card px-5 py-5 lg:col-span-3">
-          <div className="flex items-center gap-2">
-            <h2 className="text-base font-semibold tracking-tight text-ink">
-              Hours by {groupBy}
-            </h2>
-            <InfoTip title={`Hours by ${groupBy}`}>
-              <p>
-                Top groups by approved hours (billable + non-billable stacked)
-                {reconcile
-                  ? ` · ${reconcile.lineCount} line${reconcile.lineCount === 1 ? '' : 's'}`
-                  : ''}
-                .
-              </p>
-              {groupBy === 'department' ? (
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <h2 className="text-base font-semibold tracking-tight text-ink">
+                Hours by {groupBy}
+              </h2>
+              <InfoTip title={`Hours by ${groupBy}`}>
                 <p>
-                  People in multiple departments appear in each department row.
-                  Org approved totals still count each time line once, so
-                  department rows can sum above the org total.
+                  Groups by approved hours (billable + non-billable stacked)
+                  {reconcile
+                    ? ` · ${reconcile.lineCount} line${reconcile.lineCount === 1 ? '' : 's'}`
+                    : ''}
+                  .
                 </p>
-              ) : null}
-            </InfoTip>
+                {groupBy === 'department' ? (
+                  <p>
+                    People in multiple departments appear in each department
+                    row. Org approved totals still count each time line once, so
+                    department rows can sum above the org total.
+                  </p>
+                ) : null}
+              </InfoTip>
+            </div>
+            <ChartControls
+              value={hoursCtrl}
+              onChange={setHoursCtrl}
+              sortOptions={hoursSortOptions}
+            />
           </div>
-          {groupChartData.length === 0 ? (
+          {groupChartSelected.bars.length === 0 ? (
             <p className="mt-8 text-sm text-slate">
               No approved time lines in this range.
             </p>
           ) : (
-            <div className="mt-4 h-56">
-              <ResponsiveBar
-                data={groupChartData}
-                theme={nivoTheme}
-                keys={['Billable', 'Non-billable']}
-                indexBy="name"
-                layout="horizontal"
-                groupMode="stacked"
-                margin={{ top: 4, right: 16, bottom: 40, left: 140 }}
-                padding={0.28}
-                colors={[CHART_COLORS.coral, CHART_COLORS.navy]}
-                borderRadius={2}
-                enableLabel={false}
-                axisBottom={{
-                  tickSize: 0,
-                  tickPadding: 6,
-                }}
-                axisLeft={{
-                  tickSize: 0,
-                  tickPadding: 8,
-                }}
-                legends={[
-                  {
-                    dataFrom: 'keys',
-                    anchor: 'bottom',
-                    direction: 'row',
-                    translateY: 36,
-                    itemWidth: 100,
-                    itemHeight: 14,
-                    symbolSize: 10,
-                    symbolShape: 'square',
-                  },
-                ]}
-                tooltip={({ id, indexValue, data }) => {
-                  const billable = Number(data.Billable ?? 0);
-                  const nonBillable = Number(data['Non-billable'] ?? 0);
-                  const total = billable + nonBillable;
-                  const active = String(id);
-                  const title =
-                    typeof data.fullName === 'string' && data.fullName
-                      ? data.fullName
-                      : String(indexValue);
-                  return (
-                    <div className="min-w-[12.5rem] rounded-lg border border-border bg-white px-3 py-2.5 text-sm shadow-[0_4px_16px_rgba(20,20,43,0.12)]">
-                      <div className="font-semibold text-navy">{title}</div>
-                      <dl className="mt-2 space-y-1 text-xs">
-                        <div className="flex items-center justify-between gap-6">
-                          <dt
-                            className={
-                              active === 'Billable'
-                                ? 'font-medium text-coral'
-                                : 'text-slate'
-                            }
-                          >
-                            Billable
-                          </dt>
-                          <dd
-                            className={
-                              active === 'Billable'
-                                ? 'font-medium tabular-nums text-coral'
-                                : 'tabular-nums text-ink'
-                            }
-                          >
-                            {billable.toFixed(2)}h
-                          </dd>
-                        </div>
-                        <div className="flex items-center justify-between gap-6">
-                          <dt
-                            className={
-                              active === 'Non-billable'
-                                ? 'font-medium text-navy'
-                                : 'text-slate'
-                            }
-                          >
-                            Non-billable
-                          </dt>
-                          <dd
-                            className={
-                              active === 'Non-billable'
-                                ? 'font-medium tabular-nums text-navy'
-                                : 'tabular-nums text-ink'
-                            }
-                          >
-                            {nonBillable.toFixed(2)}h
-                          </dd>
-                        </div>
-                        <div className="flex items-center justify-between gap-6 border-t border-border/60 pt-1.5">
-                          <dt className="font-medium text-slate">Total</dt>
-                          <dd className="font-semibold tabular-nums text-ink">
-                            {total.toFixed(2)}h
-                          </dd>
-                        </div>
-                      </dl>
-                    </div>
-                  );
-                }}
+            <>
+              <div className="mt-4 h-56">
+                <ResponsiveBar
+                  data={groupChartSelected.bars}
+                  theme={nivoTheme}
+                  keys={['Billable', 'Non-billable']}
+                  indexBy="name"
+                  layout="horizontal"
+                  groupMode="stacked"
+                  margin={{ top: 4, right: 16, bottom: 40, left: 140 }}
+                  padding={0.28}
+                  colors={[CHART_COLORS.coral, CHART_COLORS.navy]}
+                  borderRadius={2}
+                  enableLabel={false}
+                  axisBottom={{
+                    tickSize: 0,
+                    tickPadding: 6,
+                  }}
+                  axisLeft={{
+                    tickSize: 0,
+                    tickPadding: 8,
+                  }}
+                  legends={[
+                    {
+                      dataFrom: 'keys',
+                      anchor: 'bottom',
+                      direction: 'row',
+                      translateY: 36,
+                      itemWidth: 100,
+                      itemHeight: 14,
+                      symbolSize: 10,
+                      symbolShape: 'square',
+                    },
+                  ]}
+                  tooltip={({ indexValue, data }) => {
+                    const billable = Number(data.Billable ?? 0);
+                    const nonBillable = Number(data['Non-billable'] ?? 0);
+                    const total = billable + nonBillable;
+                    const title =
+                      typeof data.fullName === 'string' && data.fullName
+                        ? data.fullName
+                        : String(indexValue);
+                    return (
+                      <ChartTooltip
+                        title={title}
+                        rows={[
+                          {
+                            label: 'Billable',
+                            value: `${billable.toFixed(2)}h`,
+                          },
+                          {
+                            label: 'Non-billable',
+                            value: `${nonBillable.toFixed(2)}h`,
+                          },
+                          {
+                            label: 'Total',
+                            value: `${total.toFixed(2)}h`,
+                          },
+                        ]}
+                      />
+                    );
+                  }}
+                />
+              </div>
+              <ChartFootnote
+                order={hoursCtrl.order}
+                shown={groupChartSelected.bars.length}
+                total={groupChartSelected.total}
+                tableId="summary-profitability-table"
               />
-            </div>
+            </>
           )}
         </section>
       </div>
@@ -903,6 +1009,7 @@ export function ReportSummaryPanel({
         <BillableBreakdownSection
           projectBillableRows={projectBillableRows}
           taskBillableRows={taskBillableRows}
+          resetKey={resetKey}
         />
       )}
 
@@ -931,7 +1038,7 @@ export function ReportSummaryPanel({
                 </tr>
               </thead>
               <tbody className="divide-y divide-border/50">
-                {clientProfitRows.map((g) => (
+                {clientPageRows.map((g) => (
                   <tr key={g.key}>
                     <td className="px-3 py-2 text-left font-medium text-ink">
                       {g.label || 'Unassigned'}
@@ -961,6 +1068,13 @@ export function ReportSummaryPanel({
               </tbody>
             </table>
           </div>
+          <Pagination
+            page={clientPage}
+            totalPages={clientTotalPages}
+            total={clientTotal}
+            pageSize={clientPageSize}
+            onPageChange={setClientPage}
+          />
         </section>
       ) : null}
     </div>

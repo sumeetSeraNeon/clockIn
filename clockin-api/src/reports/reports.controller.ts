@@ -1,4 +1,11 @@
-import { Controller, Get, Query, UseGuards } from '@nestjs/common';
+import {
+  Controller,
+  Get,
+  Param,
+  ParseUUIDPipe,
+  Query,
+  UseGuards,
+} from '@nestjs/common';
 import type { User } from '@prisma/client';
 import type { AuthMembership } from '../auth/auth.types';
 import { CurrentMembership } from '../auth/decorators/current-membership.decorator';
@@ -86,6 +93,21 @@ export class ReportsController {
     );
   }
 
+  /** Expand panel for one Reports → Approvals row. Must be before other :id routes. */
+  @Get('approvals/:sliceId')
+  @RequirePermission('report', 'view')
+  approvalsSliceDetail(
+    @CurrentOrg() organisationId: string,
+    @CurrentMembership() membership: AuthMembership,
+    @Param('sliceId', ParseUUIDPipe) sliceId: string,
+  ) {
+    return this.reportsService.approvalsSliceDetail(
+      organisationId,
+      membership,
+      sliceId,
+    );
+  }
+
   /** Monthly utilisation: tracked ÷ (planned − leave×8) */
   @Get('utilisation')
   @RequirePermission('report', 'view')
@@ -116,6 +138,25 @@ export class ReportsController {
       organisationId,
       membership,
       user.id,
+      query,
+    );
+  }
+
+  /** Expand panel for one Change Request. Must be after GET cr. */
+  @Get('cr/:ticketId')
+  @RequirePermission('report', 'view')
+  crTicketDetail(
+    @CurrentOrg() organisationId: string,
+    @CurrentMembership() membership: AuthMembership,
+    @CurrentUser() user: User,
+    @Param('ticketId', ParseUUIDPipe) ticketId: string,
+    @Query() query: ReportCrQueryDto,
+  ) {
+    return this.reportsService.crTicketDetail(
+      organisationId,
+      membership,
+      user.id,
+      ticketId,
       query,
     );
   }

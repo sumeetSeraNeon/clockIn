@@ -261,6 +261,7 @@ export type ApprovalsReportSliceRow = {
   projectId: string | null;
   projectName: string;
   projectCode: string | null;
+  clientName?: string | null;
   managerMembershipId: string | null;
   managerName: string | null;
   memberUserId: string;
@@ -270,6 +271,10 @@ export type ApprovalsReportSliceRow = {
   periodEnd: string | null;
   submittedAt: string | null;
   decidedAt: string | null;
+  durationMinutes?: number;
+  decidedByName?: string | null;
+  decision?: string | null;
+  reason?: string | null;
 };
 
 export type ApprovalsReportResponse = {
@@ -302,6 +307,7 @@ export type CrReportAgingSlice = {
   bucket: CrReportAgingBucket;
   count: number;
   value: string | null;
+  topRefs?: string[];
 };
 
 export type CrReportTicketRow = {
@@ -314,12 +320,51 @@ export type CrReportTicketRow = {
   crApprovalStatus: string;
   ticketStatus: string;
   openedAt: string;
+  dueAt?: string | null;
+  resolvedAt?: string | null;
+  closedAt?: string | null;
   ageDays: number;
   crValue: string | null;
   crValueCurrency: string | null;
   approvedMinutes: number;
   cost: string | null;
   marginVsValue: string | null;
+};
+
+export type CrTicketDetailResponse = {
+  id: string;
+  reference: string;
+  title: string | null;
+  description: string | null;
+  clientName: string;
+  projectName: string;
+  departmentName: string | null;
+  crApprovalStatus: string;
+  ticketStatus: string;
+  openedAt: string;
+  dueAt: string | null;
+  resolvedAt: string | null;
+  closedAt: string | null;
+  commercial: boolean;
+  currency: string | null;
+  crValue: string | null;
+  cost: string | null;
+  marginVsValue: string | null;
+  marginPct: string | null;
+  approvedMinutes: number;
+  byPerson: Array<{
+    userId: string;
+    label: string;
+    approvedMinutes: number;
+    cost: string | null;
+  }>;
+  recentLines: Array<{
+    id: string;
+    date: string;
+    personName: string;
+    description: string | null;
+    minutes: number;
+  }>;
 };
 
 export type CrReportProfitRow = {
@@ -534,6 +579,7 @@ export type ApprovalsLogItem = {
   status: 'submitted' | 'approved' | 'rejected' | string;
   projectId: string | null;
   projectName: string;
+  clientName?: string | null;
   requesterUserId: string;
   requesterName: string;
   requesterEmail: string;
@@ -546,6 +592,34 @@ export type ApprovalsLogItem = {
   decidedAt: string | null;
   decision: string | null;
   reason: string | null;
+};
+
+export type SliceDetailResponse = {
+  sliceId: string;
+  periodId: string;
+  status: string;
+  clientName: string | null;
+  projectName: string;
+  projectId: string | null;
+  requesterName: string;
+  requesterEmail: string;
+  periodStart: string | null;
+  periodEnd: string | null;
+  lines: Array<{
+    id: string;
+    date: string;
+    taskName: string | null;
+    ticketRef: string | null;
+    description: string | null;
+    minutes: number;
+    status: string;
+  }>;
+  history: Array<{
+    decision: string;
+    approverName: string | null;
+    reason: string | null;
+    decidedAt: string | null;
+  }>;
 };
 
 export type ApprovalsLogResponse = {

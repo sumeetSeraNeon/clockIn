@@ -861,7 +861,7 @@ export default function ReportsPage() {
           members={members}
         />
       ) : tab === 'utilisation' && utilisation.data ? (
-        <UtilisationPanel report={utilisation.data} />
+        <UtilisationPanel report={utilisation.data} members={members} />
       ) : tab === 'budget' && budget.data ? (
         <BudgetReportPanel report={budget.data} />
       ) : tab === 'approvals' && approvals.data ? (

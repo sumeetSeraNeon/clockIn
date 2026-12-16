@@ -1,4 +1,8 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import type { AuthMembership } from '../auth/auth.types';
 import { can, scopeFor } from '../auth/permissions';
@@ -12,6 +16,11 @@ import { mapPrismaError } from '../common/prisma-errors';
 import { PrismaService } from '../prisma/prisma.service';
 import { RatesService } from '../rates/rates.service';
 import { DepartmentsService } from '../departments/departments.service';
+import {
+  loadSliceDetail,
+  sliceMinutesKey,
+  sumSliceMinutes,
+} from '../timesheets/slice-detail';
 import { utilisationFromHours } from '../utilisation/utilisation-math';
 import {
   ReportApprovalsQueryDto,
@@ -1023,11 +1032,15 @@ export class ReportsService {
         id: true,
         reference: true,
         title: true,
+        description: true,
         status: true,
         crApprovalStatus: true,
         crValue: true,
         crValueCurrency: true,
         openedAt: true,
+        dueAt: true,
+        resolvedAt: true,
+        closedAt: true,
         createdAt: true,
         clientId: true,
         projectId: true,
@@ -1083,12 +1096,20 @@ export class ReportsService {
 
     const agingBuckets: Record<
       '0_30' | '31_60' | '61_90' | '90_plus',
-      { count: number; value: number }
+      {
+        count: number;
+        value: number;
+        candidates: Array<{
+          reference: string;
+          value: number;
+          openedAt: Date;
+        }>;
+      }
     > = {
-      '0_30': { count: 0, value: 0 },
-      '31_60': { count: 0, value: 0 },
-      '61_90': { count: 0, value: 0 },
-      '90_plus': { count: 0, value: 0 },
+      '0_30': { count: 0, value: 0, candidates: [] },
+      '31_60': { count: 0, value: 0, candidates: [] },
+      '61_90': { count: 0, value: 0, candidates: [] },
+      '90_plus': { count: 0, value: 0, candidates: [] },
     };
     for (const t of stillOpen) {
       const opened = t.openedAt ?? t.createdAt;
@@ -1102,15 +1123,34 @@ export class ReportsService {
               ? '61_90'
               : '90_plus';
       agingBuckets[bucket].count += 1;
-      if (t.crValue != null) agingBuckets[bucket].value += Number(t.crValue);
+      const ticketValue = t.crValue != null ? Number(t.crValue) : 0;
+      if (t.crValue != null) agingBuckets[bucket].value += ticketValue;
+      agingBuckets[bucket].candidates.push({
+        reference: t.reference,
+        value: ticketValue,
+        openedAt: opened,
+      });
     }
     const aging = (
       ['0_30', '31_60', '61_90', '90_plus'] as const
-    ).map((bucket) => ({
-      bucket,
-      count: agingBuckets[bucket].count,
-      value: moneyOrNull(agingBuckets[bucket].value),
-    }));
+    ).map((bucket) => {
+      const bucketData = agingBuckets[bucket];
+      const topRefs = [...bucketData.candidates]
+        .sort((a, b) => {
+          if (commercial) {
+            if (b.value !== a.value) return b.value - a.value;
+          }
+          return a.openedAt.getTime() - b.openedAt.getTime();
+        })
+        .slice(0, 3)
+        .map((c) => c.reference);
+      return {
+        bucket,
+        count: bucketData.count,
+        value: moneyOrNull(bucketData.value),
+        topRefs,
+      };
+    });
 
     // Person filter scopes time only; department already applied on tickets for KPIs.
     const timeUserIds = await this.scopedUserIds(
@@ -1257,6 +1297,9 @@ export class ReportsService {
           crApprovalStatus: t.crApprovalStatus ?? 'pending',
           ticketStatus: t.status,
           openedAt: opened.toISOString(),
+          dueAt: t.dueAt ? t.dueAt.toISOString() : null,
+          resolvedAt: t.resolvedAt ? t.resolvedAt.toISOString() : null,
+          closedAt: t.closedAt ? t.closedAt.toISOString() : null,
           ageDays,
           crValue:
             commercial && t.crValue != null
@@ -1335,6 +1378,201 @@ export class ReportsService {
   }
 
   /**
+   * Expand panel for one Change Request row.
+   * Hours/cost use the same approved-line filters as the CR report.
+   */
+  async crTicketDetail(
+    organisationId: string,
+    membership: AuthMembership,
+    userId: string,
+    ticketId: string,
+    query: ReportCrQueryDto,
+  ) {
+    this.assertDateRange(query.dateFrom, query.dateTo);
+    const commercial = await this.resolveCommercial(
+      organisationId,
+      membership,
+    );
+    const ticketVis = await this.visibility.ticketWhere(
+      organisationId,
+      membership,
+    );
+    const ticket = await this.prisma.ticket.findFirst({
+      where: {
+        id: ticketId,
+        organisationId,
+        ticketType: 'change_request',
+        ...ticketVis,
+      },
+      select: {
+        id: true,
+        reference: true,
+        title: true,
+        description: true,
+        status: true,
+        crApprovalStatus: true,
+        crValue: true,
+        crValueCurrency: true,
+        openedAt: true,
+        dueAt: true,
+        resolvedAt: true,
+        closedAt: true,
+        createdAt: true,
+        client: { select: { name: true, currency: true } },
+        project: { select: { name: true } },
+        department: { select: { name: true } },
+      },
+    });
+    if (!ticket) {
+      throw new NotFoundException('Change Request not found');
+    }
+
+    const clientIds = resolveIds(query.clientId, query.clientIds);
+    const projectIds = resolveIds(query.projectId, query.projectIds);
+    const departmentIds = resolveIds(query.departmentId, query.departmentIds);
+    const personIds = resolveIds(query.userId, query.userIds);
+    const timeUserIds = await this.scopedUserIds(
+      organisationId,
+      departmentIds,
+      personIds,
+    );
+    const lines = await this.fetchLines(organisationId, membership, userId, {
+      dateFrom: query.dateFrom,
+      dateTo: query.dateTo,
+      clientIds,
+      projectIds,
+      userIds: timeUserIds,
+      ticketType: 'change_request',
+      entryStatus: 'approved',
+    });
+
+    const ticketLines = lines.filter((raw) => {
+      const line = this.normalizeLine(raw);
+      return line.ticketId === ticket.id;
+    });
+
+    const personAcc = new Map<
+      string,
+      {
+        userId: string;
+        label: string;
+        approvedMinutes: number;
+        cost: number;
+      }
+    >();
+    let totalMinutes = 0;
+    let totalCost = 0;
+    const recentCandidates: Array<{
+      id: string;
+      date: string;
+      personName: string;
+      description: string | null;
+      minutes: number;
+      entryDate: Date;
+    }> = [];
+
+    for (const raw of ticketLines) {
+      const line = this.normalizeLine(raw);
+      totalMinutes += line.durationMinutes;
+      let costAmt = 0;
+      if (commercial) {
+        const cost = await this.lineCost(organisationId, line);
+        if (cost) {
+          costAmt = Number(cost.amount);
+          totalCost += costAmt;
+        }
+      }
+      const uid = line.timeEntry.userId;
+      let person = personAcc.get(uid);
+      if (!person) {
+        person = {
+          userId: uid,
+          label:
+            line.timeEntry.user.name ??
+            line.timeEntry.user.email ??
+            uid,
+          approvedMinutes: 0,
+          cost: 0,
+        };
+        personAcc.set(uid, person);
+      }
+      person.approvedMinutes += line.durationMinutes;
+      person.cost += costAmt;
+      recentCandidates.push({
+        id: line.id,
+        date: line.timeEntry.entryDate.toISOString().slice(0, 10),
+        personName:
+          line.timeEntry.user.name ??
+          line.timeEntry.user.email ??
+          uid,
+        description: line.description,
+        minutes: line.durationMinutes,
+        entryDate: line.timeEntry.entryDate,
+      });
+    }
+
+    recentCandidates.sort(
+      (a, b) => b.entryDate.getTime() - a.entryDate.getTime(),
+    );
+    const recentLines = recentCandidates.slice(0, 10).map((r) => ({
+      id: r.id,
+      date: r.date,
+      personName: r.personName,
+      description: r.description,
+      minutes: r.minutes,
+    }));
+
+    const crValue =
+      commercial && ticket.crValue != null ? Number(ticket.crValue) : null;
+    const cost = commercial ? totalCost : null;
+    const marginVsValue =
+      commercial && crValue != null && cost != null ? crValue - cost : null;
+    const marginPct =
+      commercial && crValue != null && crValue > 0 && marginVsValue != null
+        ? (marginVsValue / crValue) * 100
+        : null;
+    const opened = ticket.openedAt ?? ticket.createdAt;
+
+    return {
+      id: ticket.id,
+      reference: ticket.reference,
+      title: ticket.title,
+      description: ticket.description,
+      clientName: ticket.client?.name ?? '—',
+      projectName: ticket.project?.name ?? '—',
+      departmentName: ticket.department?.name ?? null,
+      crApprovalStatus: ticket.crApprovalStatus ?? 'pending',
+      ticketStatus: ticket.status,
+      openedAt: opened.toISOString(),
+      dueAt: ticket.dueAt ? ticket.dueAt.toISOString() : null,
+      resolvedAt: ticket.resolvedAt ? ticket.resolvedAt.toISOString() : null,
+      closedAt: ticket.closedAt ? ticket.closedAt.toISOString() : null,
+      commercial,
+      currency:
+        commercial
+          ? ticket.crValueCurrency?.trim() ||
+            ticket.client?.currency?.trim() ||
+            null
+          : null,
+      crValue: crValue != null ? crValue.toFixed(2) : null,
+      cost: cost != null ? cost.toFixed(2) : null,
+      marginVsValue:
+        marginVsValue != null ? marginVsValue.toFixed(2) : null,
+      marginPct: marginPct != null ? marginPct.toFixed(1) : null,
+      approvedMinutes: totalMinutes,
+      byPerson: [...personAcc.values()]
+        .map((p) => ({
+          userId: p.userId,
+          label: p.label,
+          approvedMinutes: p.approvedMinutes,
+          cost: commercial ? p.cost.toFixed(2) : null,
+        }))
+        .sort((a, b) => b.approvedMinutes - a.approvedMinutes),
+      recentLines,
+    };
+  }
+
+  /**
    * Phase2 FIX5 — waiting / approved / rejected approval pipeline (slices).
    */
   async approvalsReport(
@@ -1402,6 +1640,7 @@ export class ReportsService {
             name: true,
             code: true,
             ownerId: true,
+            client: { select: { id: true, name: true } },
             owner: {
               select: {
                 id: true,
@@ -1419,22 +1658,76 @@ export class ReportsService {
       orderBy: [{ createdAt: 'desc' }],
     });
 
-    const rows = [];
-    for (const slice of slices) {
+    const visibleSlices = slices.filter((slice) => {
       if (
         !canSeeAllProjects &&
         slice.projectId &&
         !visibleProjectIds.has(slice.projectId)
       ) {
-        continue;
+        return false;
       }
-      // Null-project slices: only if admin/all or caller is line manager — use projectVis empty as proxy for broad view; otherwise include for report:view holders who see all projects
       if (!canSeeAllProjects && !slice.projectId) {
-        continue;
+        return false;
       }
+      return true;
+    });
 
+    const durationByKey = await sumSliceMinutes(
+      this.prisma,
+      organisationId,
+      visibleSlices,
+    );
+
+    const sliceIds = visibleSlices.map((s) => s.id);
+    const decisions =
+      sliceIds.length === 0
+        ? []
+        : await this.prisma.approval.findMany({
+            where: {
+              organisationId,
+              timesheetPeriodSliceId: { in: sliceIds },
+            },
+            orderBy: { decidedAt: 'desc' },
+            select: {
+              timesheetPeriodSliceId: true,
+              decision: true,
+              reason: true,
+              decidedAt: true,
+              approver: {
+                select: {
+                  user: { select: { name: true, email: true } },
+                },
+              },
+            },
+          });
+    const decisionBySlice = new Map<string, (typeof decisions)[number]>();
+    for (const d of decisions) {
+      if (!d.timesheetPeriodSliceId) continue;
+      if (!decisionBySlice.has(d.timesheetPeriodSliceId)) {
+        decisionBySlice.set(d.timesheetPeriodSliceId, d);
+      }
+    }
+
+    const rows = [];
+    for (const slice of visibleSlices) {
       const managerName = slice.project?.owner
         ? slice.project.owner.user.name || slice.project.owner.user.email
+        : null;
+      const period = slice.timesheetPeriod;
+      const durationKey =
+        period.periodStart && period.periodEnd
+          ? sliceMinutesKey(
+              period.userId,
+              slice.projectId,
+              period.periodStart,
+              period.periodEnd,
+            )
+          : null;
+      const decision = decisionBySlice.get(slice.id);
+      const decidedByName = decision?.approver
+        ? decision.approver.user.name ||
+          decision.approver.user.email ||
+          null
         : null;
 
       rows.push({
@@ -1444,21 +1737,26 @@ export class ReportsService {
         projectId: slice.projectId,
         projectName: slice.project?.name ?? 'No project',
         projectCode: slice.project?.code ?? null,
+        clientName: slice.project?.client?.name ?? null,
         managerMembershipId: slice.project?.ownerId ?? null,
         managerName,
-        memberUserId: slice.timesheetPeriod.userId,
-        memberName:
-          slice.timesheetPeriod.user.name ||
-          slice.timesheetPeriod.user.email,
-        memberEmail: slice.timesheetPeriod.user.email,
-        periodStart: slice.timesheetPeriod.periodStart
-          ? slice.timesheetPeriod.periodStart.toISOString().slice(0, 10)
+        memberUserId: period.userId,
+        memberName: period.user.name || period.user.email,
+        memberEmail: period.user.email,
+        periodStart: period.periodStart
+          ? period.periodStart.toISOString().slice(0, 10)
           : null,
-        periodEnd: slice.timesheetPeriod.periodEnd
-          ? slice.timesheetPeriod.periodEnd.toISOString().slice(0, 10)
+        periodEnd: period.periodEnd
+          ? period.periodEnd.toISOString().slice(0, 10)
           : null,
-        submittedAt: slice.timesheetPeriod.submittedAt,
+        submittedAt: period.submittedAt,
         decidedAt: slice.decidedAt,
+        durationMinutes: durationKey
+          ? (durationByKey.get(durationKey) ?? 0)
+          : 0,
+        decidedByName,
+        decision: decision?.decision ?? null,
+        reason: decision?.reason ?? null,
       });
     }
 
@@ -1476,6 +1774,44 @@ export class ReportsService {
       counts,
       slices: rows,
     };
+  }
+
+  /**
+   * Expand panel for one Reports → Approvals row.
+   * Enforces the same project visibility as the report list.
+   */
+  async approvalsSliceDetail(
+    organisationId: string,
+    membership: AuthMembership,
+    sliceId: string,
+  ) {
+    const slice = await this.prisma.timesheetPeriodSlice.findFirst({
+      where: { id: sliceId, organisationId },
+      select: { id: true, projectId: true },
+    });
+    if (!slice) {
+      throw new NotFoundException('Approval item not found');
+    }
+
+    const projectVis = await this.visibility.projectWhere(
+      organisationId,
+      membership,
+    );
+    const canSeeAllProjects = Object.keys(projectVis).length === 0;
+    if (!canSeeAllProjects) {
+      if (!slice.projectId) {
+        throw new NotFoundException('Approval item not found');
+      }
+      const visible = await this.prisma.project.findFirst({
+        where: { id: slice.projectId, organisationId, ...projectVis },
+        select: { id: true },
+      });
+      if (!visible) {
+        throw new NotFoundException('Approval item not found');
+      }
+    }
+
+    return loadSliceDetail(this.prisma, organisationId, sliceId);
   }
 
   /**

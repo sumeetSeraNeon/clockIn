@@ -1,17 +1,38 @@
 'use client';
 
-import { useMemo } from 'react';
+import { Fragment, useMemo, useState } from 'react';
 import { ResponsiveBar } from '@nivo/bar';
 import { Stat } from '@/app/(app)/dashboard/Stat';
+import {
+  ExpandDetailRow,
+  ExpandToggle,
+} from '@/components/common/ExpandableRow';
 import { InfoTip } from '@/components/common/InfoTip';
+import { Pagination } from '@/components/common/Pagination';
+import {
+  ChartControls,
+  ChartFootnote,
+  defaultChartControls,
+  type ChartControlsValue,
+  type ChartSortOption,
+} from '@/components/reports/ChartControls';
+import { ChartTooltip } from '@/components/reports/ChartTooltip';
 import { formatDisplayDate } from '@/lib/date-range';
+import { selectChartRows } from '@/lib/chart-selection';
 import { formatMoney } from '@/lib/format-money';
 import { CHART_COLORS, nivoTheme } from '@/lib/nivo-theme';
+import { useClientPagination } from '@/lib/use-client-pagination';
 import type { BudgetReportResponse, BudgetReportProjectRow } from '@/types/api';
 
 type BudgetReportPanelProps = {
   report: BudgetReportResponse;
 };
+
+const BUDGET_SORT_OPTIONS: ChartSortOption[] = [
+  { value: 'risk', label: 'Most at risk' },
+  { value: 'burn', label: 'Budget burn' },
+  { value: 'name', label: 'Name' },
+];
 
 function fmtHours(value: number | null | undefined) {
   if (value === null || value === undefined) return '—';
@@ -63,6 +84,20 @@ function rowFlags(row: BudgetReportProjectRow): string {
   return parts.length > 0 ? parts.join(' · ') : '—';
 }
 
+function budgetChartMetric(
+  sort: string,
+  p: BudgetReportProjectRow,
+): number | null {
+  if (sort === 'burn') {
+    return p.budgetBurnPct ?? null;
+  }
+  if (sort === 'risk') {
+    if (p.budgetBurnPct == null || p.timelineElapsedPct == null) return null;
+    return p.budgetBurnPct - p.timelineElapsedPct;
+  }
+  return null;
+}
+
 /**
  * Budget burn vs timeline — Summary-style KPIs, horizontal chart, aligned table.
  * Commercial roles also see project value, revenue, cost, remaining £, forecast margin.
@@ -71,11 +106,19 @@ export function BudgetReportPanel({ report }: BudgetReportPanelProps) {
   const commercial = report.commercial === true;
   const currency =
     report.projects.find((p) => p.currency)?.currency ?? 'GBP';
+  const [chartCtrl, setChartCtrl] = useState<ChartControlsValue>(() =>
+    defaultChartControls('risk'),
+  );
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
 
   const withBudget = useMemo(
     () => report.projects.filter((p) => p.budgetHours != null),
     [report.projects],
   );
+
+  const resetKey = `${report.dateFrom}|${report.dateTo}|${report.projects.length}`;
+  const { page, setPage, pageRows, total, totalPages, pageSize } =
+    useClientPagination(report.projects, { pageSize: 25, resetKey });
 
   const kpis = useMemo(() => {
     const overBudget = report.projects.filter((p) => p.overBudgetActual).length;
@@ -114,15 +157,43 @@ export function BudgetReportPanel({ report }: BudgetReportPanelProps) {
     };
   }, [report.projects, withBudget]);
 
+  const chartSelected = useMemo(() => {
+    if (chartCtrl.sort === 'name') {
+      const sorted = [...withBudget].sort((a, b) => {
+        const cmp = (a.projectName || '').localeCompare(
+          b.projectName || '',
+          undefined,
+          { sensitivity: 'base' },
+        );
+        return chartCtrl.order === 'top' ? cmp : -cmp;
+      });
+      const rows = sorted.slice(0, chartCtrl.limit);
+      return { rows, total: withBudget.length };
+    }
+    return selectChartRows(withBudget, {
+      order: chartCtrl.order,
+      limit: chartCtrl.limit,
+      metric: (p) => budgetChartMetric(chartCtrl.sort, p),
+    });
+  }, [withBudget, chartCtrl]);
+
   const chartData = useMemo(
     () =>
-      withBudget.slice(0, 12).map((p) => ({
-        name: (p.projectName || 'Project').slice(0, 22),
-        'Budget burn %': Number(p.budgetBurnPct ?? 0),
-        'Timeline %': Number(p.timelineElapsedPct ?? 0),
-      })),
-    [withBudget],
+      chartSelected.rows.map((p) => {
+        const full = p.projectName || 'Project';
+        const name = full.length > 22 ? `${full.slice(0, 21)}…` : full;
+        return {
+          name,
+          fullName: full,
+          'Budget burn %': Number(p.budgetBurnPct ?? 0),
+          'Timeline %': Number(p.timelineElapsedPct ?? 0),
+        };
+      }),
+    [chartSelected.rows],
   );
+
+  const commercialCols = commercial ? 5 : 0;
+  const colSpan = 8 + commercialCols + 1;
 
   if (report.projects.length === 0) {
     return (
@@ -273,98 +344,101 @@ export function BudgetReportPanel({ report }: BudgetReportPanelProps) {
       ) : null}
 
       <section className="rounded-lg border border-border/80 bg-card px-5 py-5 sm:px-6 sm:py-6">
-        <h2 className="text-base font-semibold tracking-tight text-ink">
-          Budget burn
-        </h2>
-        <p className="mt-1 text-sm text-slate">
-          Projects with a budget — burn % vs timeline % (top 12).
-        </p>
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div>
+            <h2 className="text-base font-semibold tracking-tight text-ink">
+              Budget burn
+            </h2>
+            <p className="mt-1 text-sm text-slate">
+              Projects with a budget — burn % vs timeline %.
+            </p>
+          </div>
+          <ChartControls
+            value={chartCtrl}
+            onChange={setChartCtrl}
+            sortOptions={BUDGET_SORT_OPTIONS}
+          />
+        </div>
         {chartData.length === 0 ? (
           <p className="mt-8 text-sm text-slate">
             Set budget hours on projects to see burn vs timeline.
           </p>
         ) : (
-          <div className="mt-4 h-72">
-            <ResponsiveBar
-              data={chartData}
-              theme={nivoTheme}
-              keys={['Budget burn %', 'Timeline %']}
-              indexBy="name"
-              layout="horizontal"
-              groupMode="grouped"
-              margin={{ top: 8, right: 24, bottom: 40, left: 120 }}
-              padding={0.28}
-              colors={[CHART_COLORS.navy, CHART_COLORS.coral]}
-              borderRadius={2}
-              enableLabel={false}
-              axisBottom={{
-                tickSize: 0,
-                tickPadding: 6,
-                format: (v) => `${v}%`,
-              }}
-              axisLeft={{
-                tickSize: 0,
-                tickPadding: 8,
-              }}
-              legends={[
-                {
-                  dataFrom: 'keys',
-                  anchor: 'bottom',
-                  direction: 'row',
-                  translateY: 36,
-                  itemWidth: 120,
-                  itemHeight: 14,
-                  symbolSize: 10,
-                  symbolShape: 'circle',
-                },
-              ]}
-              valueFormat={(v) => `${Number(v).toFixed(0)}%`}
-              tooltip={({ id, indexValue, data }) => {
-                const burn = Number(data['Budget burn %'] ?? 0);
-                const timeline = Number(data['Timeline %'] ?? 0);
-                const active = String(id);
-                return (
-                  <div className="min-w-[12rem] rounded-lg border border-border bg-white px-3 py-2.5 text-sm shadow-[0_4px_16px_rgba(20,20,43,0.12)]">
-                    <div className="font-semibold text-navy">{indexValue}</div>
-                    <dl className="mt-2 space-y-1 text-xs">
-                      <div className="flex justify-between gap-6">
-                        <dt
-                          className={
-                            active === 'Budget burn %'
-                              ? 'font-medium text-navy'
-                              : 'text-slate'
-                          }
-                        >
-                          Budget burn
-                        </dt>
-                        <dd className="tabular-nums text-ink">
-                          {burn.toFixed(0)}%
-                        </dd>
-                      </div>
-                      <div className="flex justify-between gap-6">
-                        <dt
-                          className={
-                            active === 'Timeline %'
-                              ? 'font-medium text-coral'
-                              : 'text-slate'
-                          }
-                        >
-                          Timeline
-                        </dt>
-                        <dd className="tabular-nums text-ink">
-                          {timeline.toFixed(0)}%
-                        </dd>
-                      </div>
-                    </dl>
-                  </div>
-                );
-              }}
+          <>
+            <div className="mt-4 h-72">
+              <ResponsiveBar
+                data={chartData}
+                theme={nivoTheme}
+                keys={['Budget burn %', 'Timeline %']}
+                indexBy="name"
+                layout="horizontal"
+                groupMode="grouped"
+                margin={{ top: 8, right: 24, bottom: 40, left: 120 }}
+                padding={0.28}
+                colors={[CHART_COLORS.navy, CHART_COLORS.coral]}
+                borderRadius={2}
+                enableLabel={false}
+                axisBottom={{
+                  tickSize: 0,
+                  tickPadding: 6,
+                  format: (v) => `${v}%`,
+                }}
+                axisLeft={{
+                  tickSize: 0,
+                  tickPadding: 8,
+                }}
+                legends={[
+                  {
+                    dataFrom: 'keys',
+                    anchor: 'bottom',
+                    direction: 'row',
+                    translateY: 36,
+                    itemWidth: 120,
+                    itemHeight: 14,
+                    symbolSize: 10,
+                    symbolShape: 'circle',
+                  },
+                ]}
+                valueFormat={(v) => `${Number(v).toFixed(0)}%`}
+                tooltip={({ indexValue, data }) => {
+                  const burn = Number(data['Budget burn %'] ?? 0);
+                  const timeline = Number(data['Timeline %'] ?? 0);
+                  const title =
+                    typeof data.fullName === 'string' && data.fullName
+                      ? data.fullName
+                      : String(indexValue);
+                  return (
+                    <ChartTooltip
+                      title={title}
+                      rows={[
+                        {
+                          label: 'Budget burn',
+                          value: `${burn.toFixed(0)}%`,
+                        },
+                        {
+                          label: 'Timeline',
+                          value: `${timeline.toFixed(0)}%`,
+                        },
+                      ]}
+                    />
+                  );
+                }}
+              />
+            </div>
+            <ChartFootnote
+              order={chartCtrl.order}
+              shown={chartData.length}
+              total={chartSelected.total}
+              tableId="budget-projects-table"
             />
-          </div>
+          </>
         )}
       </section>
 
-      <section className="rounded-lg border border-border/80 bg-card px-5 py-5 sm:px-6 sm:py-6">
+      <section
+        id="budget-projects-table"
+        className="scroll-mt-4 rounded-lg border border-border/80 bg-card px-5 py-5 sm:px-6 sm:py-6"
+      >
         <h2 className="text-base font-semibold tracking-tight text-ink">
           Projects
         </h2>
@@ -381,6 +455,7 @@ export function BudgetReportPanel({ report }: BudgetReportPanelProps) {
           >
             <thead>
               <tr className="border-b border-border/60 text-xs uppercase tracking-wide text-slate">
+                <th className="w-10 px-2 py-2 font-medium" aria-label="Expand" />
                 <th className="px-3 py-2 text-left font-medium">Project</th>
                 {commercial ? (
                   <>
@@ -441,93 +516,171 @@ export function BudgetReportPanel({ report }: BudgetReportPanelProps) {
               </tr>
             </thead>
             <tbody className="divide-y divide-border/50">
-              {report.projects.map((row) => {
+              {pageRows.map((row) => {
                 const signal = signalLabel(row.burnSignal);
                 const hasBudget = row.budgetHours != null;
                 const rowCurrency = row.currency ?? currency;
+                const open = expanded[row.projectId] ?? false;
+                const canExpand = row.tasks.length > 0;
                 return (
-                  <tr key={row.projectId}>
-                    <td className="px-3 py-2.5 text-left">
-                      <p className="font-medium text-ink">{row.projectName}</p>
-                      <p className="text-xs text-slate">
-                        {[
-                          row.projectCode,
-                          row.startDate
-                            ? formatDisplayDate(row.startDate)
-                            : null,
-                          row.endDate ? formatDisplayDate(row.endDate) : null,
-                        ]
-                          .filter(Boolean)
-                          .join(' · ') || 'No dates'}
+                  <Fragment key={row.projectId}>
+                    <tr>
+                      <td className="px-2 py-2.5">
+                        {canExpand ? (
+                          <ExpandToggle
+                            open={open}
+                            onToggle={() =>
+                              setExpanded((prev) => ({
+                                ...prev,
+                                [row.projectId]: !open,
+                              }))
+                            }
+                          />
+                        ) : null}
+                      </td>
+                      <td className="px-3 py-2.5 text-left">
+                        <p className="font-medium text-ink">{row.projectName}</p>
+                        <p className="text-xs text-slate">
+                          {[
+                            row.projectCode,
+                            row.startDate
+                              ? formatDisplayDate(row.startDate)
+                              : null,
+                            row.endDate ? formatDisplayDate(row.endDate) : null,
+                          ]
+                            .filter(Boolean)
+                            .join(' · ') || 'No dates'}
+                        </p>
+                      </td>
+                      {commercial ? (
+                        <>
+                          <td className="px-3 py-2.5 text-right tabular-nums text-ink">
+                            {fmtMoneyCell(row.budgetValue, rowCurrency)}
+                          </td>
+                          <td className="px-3 py-2.5 text-right tabular-nums text-ink">
+                            {fmtMoneyCell(row.recognisedRevenue, rowCurrency)}
+                          </td>
+                          <td className="px-3 py-2.5 text-right tabular-nums text-ink">
+                            {fmtMoneyCell(row.resourceCost, rowCurrency)}
+                          </td>
+                          <td className="px-3 py-2.5 text-right tabular-nums text-slate">
+                            {fmtMoneyCell(row.remainingBudgetValue, rowCurrency)}
+                          </td>
+                          <td
+                            className={`px-3 py-2.5 text-right tabular-nums ${
+                              row.forecastMargin != null &&
+                              Number(row.forecastMargin) < 0
+                                ? 'font-medium text-coral'
+                                : 'text-ink'
+                            }`}
+                          >
+                            {fmtMoneyCell(row.forecastMargin, rowCurrency)}
+                          </td>
+                        </>
+                      ) : null}
+                      <td className="px-3 py-2.5 text-right tabular-nums text-ink">
+                        {fmtHours(row.budgetHours)}
+                      </td>
+                      <td
+                        className={`px-3 py-2.5 text-right tabular-nums ${
+                          row.overBudgetActual
+                            ? 'font-medium text-coral'
+                            : 'text-ink'
+                        }`}
+                      >
+                        {fmtHours(row.actualHours)}
+                      </td>
+                      <td className="px-3 py-2.5 text-right tabular-nums text-slate">
+                        {hasBudget ? fmtPct(row.budgetBurnPct) : '—'}
+                      </td>
+                      <td className="px-3 py-2.5 text-right tabular-nums text-slate">
+                        {hasBudget ? fmtPct(row.timelineElapsedPct) : '—'}
+                      </td>
+                      <td className="px-3 py-2.5 text-left">
+                        {hasBudget &&
+                        row.burnSignal &&
+                        row.burnSignal !== 'unknown' ? (
+                          <span
+                            className={`inline-flex rounded-full px-2 py-0.5 text-xs font-medium ${signal.className}`}
+                          >
+                            {signal.text}
+                          </span>
+                        ) : (
+                          <span className="text-slate">—</span>
+                        )}
+                      </td>
+                      <td className="px-3 py-2.5 text-right tabular-nums text-slate">
+                        {fmtHours(row.remainingBudgetHours)}
+                      </td>
+                      <td className="px-3 py-2.5 text-left text-slate">
+                        {rowFlags(row)}
+                      </td>
+                    </tr>
+                    <ExpandDetailRow colSpan={colSpan} open={open && canExpand}>
+                      <p className="mb-2 text-xs font-medium uppercase tracking-wide text-slate">
+                        Tasks
                       </p>
-                    </td>
-                    {commercial ? (
-                      <>
-                        <td className="px-3 py-2.5 text-right tabular-nums text-ink">
-                          {fmtMoneyCell(row.budgetValue, rowCurrency)}
-                        </td>
-                        <td className="px-3 py-2.5 text-right tabular-nums text-ink">
-                          {fmtMoneyCell(row.recognisedRevenue, rowCurrency)}
-                        </td>
-                        <td className="px-3 py-2.5 text-right tabular-nums text-ink">
-                          {fmtMoneyCell(row.resourceCost, rowCurrency)}
-                        </td>
-                        <td className="px-3 py-2.5 text-right tabular-nums text-slate">
-                          {fmtMoneyCell(row.remainingBudgetValue, rowCurrency)}
-                        </td>
-                        <td
-                          className={`px-3 py-2.5 text-right tabular-nums ${
-                            row.forecastMargin != null &&
-                            Number(row.forecastMargin) < 0
-                              ? 'font-medium text-coral'
-                              : 'text-ink'
-                          }`}
-                        >
-                          {fmtMoneyCell(row.forecastMargin, rowCurrency)}
-                        </td>
-                      </>
-                    ) : null}
-                    <td className="px-3 py-2.5 text-right tabular-nums text-ink">
-                      {fmtHours(row.budgetHours)}
-                    </td>
-                    <td
-                      className={`px-3 py-2.5 text-right tabular-nums ${
-                        row.overBudgetActual
-                          ? 'font-medium text-coral'
-                          : 'text-ink'
-                      }`}
-                    >
-                      {fmtHours(row.actualHours)}
-                    </td>
-                    <td className="px-3 py-2.5 text-right tabular-nums text-slate">
-                      {hasBudget ? fmtPct(row.budgetBurnPct) : '—'}
-                    </td>
-                    <td className="px-3 py-2.5 text-right tabular-nums text-slate">
-                      {hasBudget ? fmtPct(row.timelineElapsedPct) : '—'}
-                    </td>
-                    <td className="px-3 py-2.5 text-left">
-                      {hasBudget && row.burnSignal && row.burnSignal !== 'unknown' ? (
-                        <span
-                          className={`inline-flex rounded-full px-2 py-0.5 text-xs font-medium ${signal.className}`}
-                        >
-                          {signal.text}
-                        </span>
-                      ) : (
-                        <span className="text-slate">—</span>
-                      )}
-                    </td>
-                    <td className="px-3 py-2.5 text-right tabular-nums text-slate">
-                      {fmtHours(row.remainingBudgetHours)}
-                    </td>
-                    <td className="px-3 py-2.5 text-left text-slate">
-                      {rowFlags(row)}
-                    </td>
-                  </tr>
+                      <table className="w-full min-w-[28rem] text-sm">
+                        <thead>
+                          <tr className="border-b border-border/50 text-xs uppercase tracking-wide text-slate">
+                            <th className="py-1.5 pr-3 text-left font-medium">
+                              Task
+                            </th>
+                            <th className="py-1.5 pr-3 text-left font-medium">
+                              Status
+                            </th>
+                            <th className="py-1.5 pr-3 text-right font-medium">
+                              Estimate
+                            </th>
+                            <th className="py-1.5 pr-3 text-right font-medium">
+                              Actual
+                            </th>
+                            <th className="py-1.5 text-right font-medium">
+                              Variance
+                            </th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-border/40">
+                          {row.tasks.map((task) => (
+                            <tr key={task.taskId}>
+                              <td className="py-1.5 pr-3 font-medium text-ink">
+                                {task.taskName}
+                                {task.underEstimate ? (
+                                  <span className="ml-2 text-xs font-normal text-slate">
+                                    Under estimate
+                                  </span>
+                                ) : null}
+                              </td>
+                              <td className="py-1.5 pr-3 capitalize text-slate">
+                                {task.status.replace(/_/g, ' ')}
+                              </td>
+                              <td className="py-1.5 pr-3 text-right tabular-nums text-slate">
+                                {fmtHours(task.estimatedHours)}
+                              </td>
+                              <td className="py-1.5 pr-3 text-right tabular-nums text-ink">
+                                {fmtHours(task.actualHours)}
+                              </td>
+                              <td className="py-1.5 text-right tabular-nums text-slate">
+                                {fmtHours(task.varianceHours)}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </ExpandDetailRow>
+                  </Fragment>
                 );
               })}
             </tbody>
           </table>
         </div>
+        <Pagination
+          page={page}
+          totalPages={totalPages}
+          total={total}
+          pageSize={pageSize}
+          onPageChange={setPage}
+        />
       </section>
     </div>
   );

@@ -15,6 +15,11 @@ import { ListPendingQueryDto } from './dto/list-pending-query.dto';
 import { RejectTimesheetDto } from './dto/reject-timesheet.dto';
 import { SubmitTimesheetDto } from './dto/submit-timesheet.dto';
 import { reconcilePeriod } from './reconcile-period';
+import {
+  loadSliceDetail,
+  sliceMinutesKey,
+  sumSliceMinutes,
+} from './slice-detail';
 import { deriveEntryStatus } from './timesheet-status';
 
 const ENTITY_TYPE = 'timesheet_period';
@@ -1020,6 +1025,7 @@ export class TimesheetsService {
               id: true,
               name: true,
               ownerId: true,
+              client: { select: { id: true, name: true } },
               owner: {
                 select: {
                   id: true,
@@ -1086,58 +1092,11 @@ export class TimesheetsService {
     const userIds = [
       ...new Set(slices.map((s) => s.timesheetPeriod.userId)),
     ];
-    const datedSlices = slices.filter(
-      (s) => s.timesheetPeriod.periodStart && s.timesheetPeriod.periodEnd,
+    const durationByKey = await sumSliceMinutes(
+      this.prisma,
+      organisationId,
+      slices,
     );
-    let durationByKey = new Map<string, number>();
-    if (datedSlices.length > 0) {
-      const minDate = datedSlices.reduce(
-        (min, s) =>
-          s.timesheetPeriod.periodStart! < min
-            ? s.timesheetPeriod.periodStart!
-            : min,
-        datedSlices[0]!.timesheetPeriod.periodStart!,
-      );
-      const maxDate = datedSlices.reduce(
-        (max, s) =>
-          s.timesheetPeriod.periodEnd! > max
-            ? s.timesheetPeriod.periodEnd!
-            : max,
-        datedSlices[0]!.timesheetPeriod.periodEnd!,
-      );
-      const lines = await this.prisma.timeLine.findMany({
-        where: {
-          organisationId,
-          status: { in: ['submitted', 'approved', 'rejected'] },
-          timeEntry: {
-            userId: { in: userIds },
-            entryDate: { gte: minDate, lte: maxDate },
-          },
-        },
-        select: {
-          projectId: true,
-          durationMinutes: true,
-          timeEntry: {
-            select: { userId: true, entryDate: true },
-          },
-        },
-      });
-      durationByKey = new Map();
-      for (const slice of datedSlices) {
-        const period = slice.timesheetPeriod;
-        const key = `${period.userId}|${slice.projectId ?? 'null'}|${period.periodStart!.toISOString()}|${period.periodEnd!.toISOString()}`;
-        if (durationByKey.has(key)) continue;
-        let minutes = 0;
-        for (const line of lines) {
-          if (line.timeEntry.userId !== period.userId) continue;
-          if ((line.projectId ?? null) !== (slice.projectId ?? null)) continue;
-          const d = line.timeEntry.entryDate;
-          if (d < period.periodStart! || d > period.periodEnd!) continue;
-          minutes += line.durationMinutes ?? 0;
-        }
-        durationByKey.set(key, minutes);
-      }
-    }
 
     const managerByUser = new Map<string, string | null>();
     for (const userId of userIds) {
@@ -1150,7 +1109,12 @@ export class TimesheetsService {
       const decision = decisionBySlice.get(slice.id);
       const durationKey =
         period.periodStart && period.periodEnd
-          ? `${period.userId}|${slice.projectId ?? 'null'}|${period.periodStart.toISOString()}|${period.periodEnd.toISOString()}`
+          ? sliceMinutesKey(
+              period.userId,
+              slice.projectId,
+              period.periodStart,
+              period.periodEnd,
+            )
           : null;
       const durationMinutes = durationKey
         ? (durationByKey.get(durationKey) ?? 0)
@@ -1175,6 +1139,7 @@ export class TimesheetsService {
         status: slice.status,
         projectId: slice.projectId,
         projectName: slice.project?.name ?? 'No project',
+        clientName: slice.project?.client?.name ?? null,
         requesterUserId: period.userId,
         requesterName: period.user.name || period.user.email,
         requesterEmail: period.user.email,
@@ -1206,6 +1171,23 @@ export class TimesheetsService {
       pageSize,
       totalPages: Math.max(1, Math.ceil(total / pageSize)),
     };
+  }
+
+  /**
+   * Expand panel for one approvals-log row (admin/owner scope `all`).
+   */
+  async getApprovalsLogDetail(
+    organisationId: string,
+    membership: AuthMembership,
+    sliceId: string,
+  ) {
+    const scope = scopeFor(membership.permissions, 'timesheet', 'approve');
+    if (scope !== 'all') {
+      throw new ForbiddenException(
+        'The org-wide approvals log is available to admin and owner only',
+      );
+    }
+    return loadSliceDetail(this.prisma, organisationId, sliceId);
   }
 
   async bulkDecide(

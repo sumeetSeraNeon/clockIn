@@ -103,6 +103,21 @@ export class TimesheetsController {
     );
   }
 
+  /** Expand panel for one approvals-log row. Must be before `:id` routes. */
+  @Get('approvals-log/:sliceId')
+  @RequirePermission('timesheet', 'approve')
+  getApprovalsLogDetail(
+    @CurrentOrg() organisationId: string,
+    @CurrentMembership() membership: AuthMembership,
+    @Param('sliceId', ParseUUIDPipe) sliceId: string,
+  ) {
+    return this.timesheets.getApprovalsLogDetail(
+      organisationId,
+      membership,
+      sliceId,
+    );
+  }
+
   /** Bulk approve/reject project slices. Must be before `:id` routes. */
   @Post('bulk-decide')
   @HttpCode(HttpStatus.OK)

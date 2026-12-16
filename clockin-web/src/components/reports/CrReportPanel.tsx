@@ -1,14 +1,29 @@
 'use client';
 
-import { useMemo } from 'react';
+import { Fragment, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { ResponsiveBar } from '@nivo/bar';
 import { ResponsivePie } from '@nivo/pie';
 import { Stat } from '@/app/(app)/dashboard/Stat';
 import { InfoTip } from '@/components/common/InfoTip';
+import {
+  ExpandDetailRow,
+  ExpandToggle,
+} from '@/components/common/ExpandableRow';
+import { Pagination } from '@/components/common/Pagination';
+import {
+  ChartControls,
+  ChartFootnote,
+  defaultChartControls,
+  type ChartControlsValue,
+} from '@/components/reports/ChartControls';
+import { ChartTooltip } from '@/components/reports/ChartTooltip';
+import { CrDetailPanel } from '@/components/reports/CrDetailPanel';
+import { selectChartRows } from '@/lib/chart-selection';
 import { formatHoursMinutes } from '@/lib/format-duration';
 import { formatMoney } from '@/lib/format-money';
 import { CHART_COLORS, CHART_PALETTE, nivoTheme } from '@/lib/nivo-theme';
+import { useClientPagination } from '@/lib/use-client-pagination';
 import {
   CR_APPROVAL_STATUS_LABELS,
   type CrApprovalStatus,
@@ -26,6 +41,13 @@ const AGING_LABELS: Record<string, string> = {
   '61_90': '61–90 days',
   '90_plus': '90+ days',
 };
+
+const PROFIT_SORT_OPTIONS = [
+  { value: 'hours', label: 'Hours' },
+  { value: 'revenue', label: 'Revenue' },
+  { value: 'cost', label: 'Cost' },
+  { value: 'margin', label: 'Margin' },
+];
 
 function approvalLabel(status: string) {
   return (
@@ -55,6 +77,22 @@ function marginSignal(row: CrReportTicketRow): {
   return { text: 'Healthy', className: 'text-success' };
 }
 
+function profitMetric(
+  sort: string,
+  row: { approvedMinutes: number; revenue: string | null; cost: string | null; margin: string | null },
+): number | null {
+  if (sort === 'revenue') {
+    return row.revenue != null ? Number(row.revenue) : null;
+  }
+  if (sort === 'cost') {
+    return row.cost != null ? Number(row.cost) : null;
+  }
+  if (sort === 'margin') {
+    return row.margin != null ? Number(row.margin) : null;
+  }
+  return row.approvedMinutes;
+}
+
 /**
  * Change Request dashboard — value KPIs, aging, rate profit, sold value vs cost.
  */
@@ -62,6 +100,22 @@ export function CrReportPanel({ report }: CrReportPanelProps) {
   const commercial = report.commercial === true;
   const currency = report.currency;
   const { kpis } = report;
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const [personCtrl, setPersonCtrl] = useState<ChartControlsValue>(() =>
+    defaultChartControls(commercial ? 'margin' : 'hours'),
+  );
+  const [deptCtrl, setDeptCtrl] = useState<ChartControlsValue>(() =>
+    defaultChartControls(commercial ? 'margin' : 'hours'),
+  );
+
+  const resetKey = `${report.dateFrom}|${report.dateTo}|${report.tickets.length}`;
+  const { page, setPage, pageRows, total, totalPages, pageSize } =
+    useClientPagination(report.tickets, { pageSize: 25, resetKey });
+
+  const approvalTotal = useMemo(
+    () => report.byApproval.reduce((s, a) => s + a.count, 0),
+    [report.byApproval],
+  );
 
   const approvalPie = useMemo(
     () =>
@@ -71,6 +125,7 @@ export function CrReportPanel({ report }: CrReportPanelProps) {
           id: approvalLabel(s.status),
           label: approvalLabel(s.status),
           value: s.count,
+          money: s.value,
           color: CHART_PALETTE[i % CHART_PALETTE.length],
         })),
     [report.byApproval],
@@ -82,31 +137,50 @@ export function CrReportPanel({ report }: CrReportPanelProps) {
         bucket: AGING_LABELS[a.bucket] ?? a.bucket,
         Open: a.count,
         valueLabel: a.value ?? '',
+        topRefsCsv: (a.topRefs ?? []).join('|'),
       })),
     [report.aging],
   );
 
-  const personBars = useMemo(
-    () =>
-      [...report.byPerson].slice(0, 12).map((p) => ({
+  const personSelected = useMemo(() => {
+    const selected = selectChartRows(report.byPerson, {
+      order: personCtrl.order,
+      limit: personCtrl.limit,
+      metric: (p) => profitMetric(personCtrl.sort, p),
+    });
+    return {
+      ...selected,
+      bars: selected.rows.map((p) => ({
         name: p.label.slice(0, 22),
+        fullName: p.label,
         Revenue: Number(p.revenue ?? 0),
         Cost: Number(p.cost ?? 0),
         Hours: Number((p.approvedMinutes / 60).toFixed(2)),
       })),
-    [report.byPerson],
-  );
+    };
+  }, [report.byPerson, personCtrl]);
 
-  const deptBars = useMemo(
-    () =>
-      [...report.byDepartment].slice(0, 12).map((d) => ({
+  const deptSelected = useMemo(() => {
+    const selected = selectChartRows(report.byDepartment, {
+      order: deptCtrl.order,
+      limit: deptCtrl.limit,
+      metric: (d) => profitMetric(deptCtrl.sort, d),
+    });
+    return {
+      ...selected,
+      bars: selected.rows.map((d) => ({
         name: d.label.slice(0, 22),
+        fullName: d.label,
         Revenue: Number(d.revenue ?? 0),
         Cost: Number(d.cost ?? 0),
         Hours: Number((d.approvedMinutes / 60).toFixed(2)),
       })),
-    [report.byDepartment],
-  );
+    };
+  }, [report.byDepartment, deptCtrl]);
+
+  const sortOptions = commercial
+    ? PROFIT_SORT_OPTIONS
+    : [{ value: 'hours', label: 'Hours' }];
 
   const kpiMoney = (amount: string | null, count: number) => {
     if (commercial && amount != null) {
@@ -114,6 +188,9 @@ export function CrReportPanel({ report }: CrReportPanelProps) {
     }
     return String(count);
   };
+
+  const commercialCols = commercial ? 4 : 0;
+  const colSpan = 6 + commercialCols + 1;
 
   if (
     kpis.openedInRangeCount === 0 &&
@@ -218,6 +295,33 @@ export function CrReportPanel({ report }: CrReportPanelProps) {
                 arcLinkLabelsTextColor={CHART_COLORS.slate}
                 arcLinkLabelsThickness={1}
                 arcLinkLabelsColor={{ from: 'color' }}
+                tooltip={({ datum }) => {
+                  const money = (datum.data as { money?: string | null }).money;
+                  return (
+                    <ChartTooltip
+                      title={datum.label}
+                      color={String(datum.color)}
+                      rows={[
+                        { label: 'Count', value: String(datum.value) },
+                        {
+                          label: 'Share',
+                          value: `${Math.round(
+                            (Number(datum.value) / Math.max(1, approvalTotal)) *
+                              100,
+                          )}%`,
+                        },
+                        ...(commercial && money
+                          ? [
+                              {
+                                label: 'Value',
+                                value: formatMoney(String(money), currency),
+                              },
+                            ]
+                          : []),
+                      ]}
+                    />
+                  );
+                }}
               />
             )}
           </div>
@@ -247,15 +351,40 @@ export function CrReportPanel({ report }: CrReportPanelProps) {
                 enableLabel
                 labelSkipHeight={12}
                 labelTextColor="#fff"
-                tooltip={({ indexValue, value, data }) => (
-                  <div className="rounded-md bg-navy px-2.5 py-1.5 text-xs text-white shadow">
-                    <p className="font-medium">{String(indexValue)}</p>
-                    <p>{value} open</p>
-                    {commercial && data.valueLabel ? (
-                      <p>{formatMoney(String(data.valueLabel), currency)}</p>
-                    ) : null}
-                  </div>
-                )}
+                tooltip={({ indexValue, value, data }) => {
+                  const topRefs = String(data.topRefsCsv || '')
+                    .split('|')
+                    .filter(Boolean);
+                  return (
+                    <ChartTooltip
+                      title={String(indexValue)}
+                      rows={[
+                        { label: 'Open CRs', value: String(value) },
+                        ...(commercial && data.valueLabel
+                          ? [
+                              {
+                                label: 'Value',
+                                value: formatMoney(
+                                  String(data.valueLabel),
+                                  currency,
+                                ),
+                              },
+                            ]
+                          : []),
+                      ]}
+                    >
+                      {topRefs.length > 0 ? (
+                        <ul className="mt-2 space-y-0.5 border-t border-border/60 pt-2 text-xs text-slate">
+                          {topRefs.map((ref) => (
+                            <li key={ref} className="font-medium text-navy">
+                              {ref}
+                            </li>
+                          ))}
+                        </ul>
+                      ) : null}
+                    </ChartTooltip>
+                  );
+                }}
               />
             )}
           </div>
@@ -264,20 +393,29 @@ export function CrReportPanel({ report }: CrReportPanelProps) {
 
       <div className="grid gap-4 lg:grid-cols-2">
         <div className="rounded-lg border border-border/80 bg-card px-4 py-4">
-          <h3 className="text-sm font-semibold text-ink">
-            {commercial ? 'Person profitability' : 'Hours by person'}
-          </h3>
-          <p className="mt-0.5 text-xs text-slate">
-            Approved time on CRs in range
-          </p>
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-semibold text-ink">
+                {commercial ? 'Person profitability' : 'Hours by person'}
+              </h3>
+              <p className="mt-0.5 text-xs text-slate">
+                Approved time on CRs in range
+              </p>
+            </div>
+            <ChartControls
+              value={personCtrl}
+              onChange={setPersonCtrl}
+              sortOptions={sortOptions}
+            />
+          </div>
           <div className="mt-2 h-72">
-            {personBars.length === 0 ? (
+            {personSelected.bars.length === 0 ? (
               <p className="pt-20 text-center text-sm text-slate">
                 No approved CR time
               </p>
             ) : (
               <ResponsiveBar
-                data={personBars}
+                data={personSelected.bars}
                 theme={nivoTheme}
                 keys={commercial ? ['Revenue', 'Cost'] : ['Hours']}
                 indexBy="name"
@@ -293,6 +431,24 @@ export function CrReportPanel({ report }: CrReportPanelProps) {
                 axisBottom={{ tickSize: 0 }}
                 axisLeft={{ tickSize: 0 }}
                 enableLabel={false}
+                tooltip={({ id, indexValue, data }) => {
+                  const key = String(id) as 'Revenue' | 'Cost' | 'Hours';
+                  const raw = data[key] ?? 0;
+                  return (
+                    <ChartTooltip
+                      title={String(data.fullName ?? indexValue)}
+                      rows={[
+                        {
+                          label: key,
+                          value:
+                            commercial && key !== 'Hours'
+                              ? formatMoney(String(raw), currency)
+                              : String(raw),
+                        },
+                      ]}
+                    />
+                  );
+                }}
                 legends={
                   commercial
                     ? [
@@ -311,25 +467,40 @@ export function CrReportPanel({ report }: CrReportPanelProps) {
               />
             )}
           </div>
+          <ChartFootnote
+            order={personCtrl.order}
+            shown={personSelected.bars.length}
+            total={personSelected.total}
+            tableId="cr-tickets-table"
+          />
         </div>
 
         <div className="rounded-lg border border-border/80 bg-card px-4 py-4">
-          <h3 className="text-sm font-semibold text-ink">
-            {commercial
-              ? 'Department profitability'
-              : 'Hours by department'}
-          </h3>
-          <p className="mt-0.5 text-xs text-slate">
-            Approved time on CRs in range
-          </p>
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-semibold text-ink">
+                {commercial
+                  ? 'Department profitability'
+                  : 'Hours by department'}
+              </h3>
+              <p className="mt-0.5 text-xs text-slate">
+                Approved time on CRs in range
+              </p>
+            </div>
+            <ChartControls
+              value={deptCtrl}
+              onChange={setDeptCtrl}
+              sortOptions={sortOptions}
+            />
+          </div>
           <div className="mt-2 h-72">
-            {deptBars.length === 0 ? (
+            {deptSelected.bars.length === 0 ? (
               <p className="pt-20 text-center text-sm text-slate">
                 No approved CR time
               </p>
             ) : (
               <ResponsiveBar
-                data={deptBars}
+                data={deptSelected.bars}
                 theme={nivoTheme}
                 keys={commercial ? ['Revenue', 'Cost'] : ['Hours']}
                 indexBy="name"
@@ -345,6 +516,24 @@ export function CrReportPanel({ report }: CrReportPanelProps) {
                 axisBottom={{ tickSize: 0 }}
                 axisLeft={{ tickSize: 0 }}
                 enableLabel={false}
+                tooltip={({ id, indexValue, data }) => {
+                  const key = String(id) as 'Revenue' | 'Cost' | 'Hours';
+                  const raw = data[key] ?? 0;
+                  return (
+                    <ChartTooltip
+                      title={String(data.fullName ?? indexValue)}
+                      rows={[
+                        {
+                          label: key,
+                          value:
+                            commercial && key !== 'Hours'
+                              ? formatMoney(String(raw), currency)
+                              : String(raw),
+                        },
+                      ]}
+                    />
+                  );
+                }}
                 legends={
                   commercial
                     ? [
@@ -363,10 +552,19 @@ export function CrReportPanel({ report }: CrReportPanelProps) {
               />
             )}
           </div>
+          <ChartFootnote
+            order={deptCtrl.order}
+            shown={deptSelected.bars.length}
+            total={deptSelected.total}
+            tableId="cr-tickets-table"
+          />
         </div>
       </div>
 
-      <div className="overflow-x-auto rounded-lg border border-border/80 bg-card">
+      <div
+        id="cr-tickets-table"
+        className="overflow-x-auto rounded-lg border border-border/80 bg-card"
+      >
         <div className="border-b border-border/60 px-4 py-3">
           <h3 className="text-sm font-semibold text-ink">
             Change Requests
@@ -379,100 +577,130 @@ export function CrReportPanel({ report }: CrReportPanelProps) {
         {report.tickets.length === 0 ? (
           <p className="px-4 py-6 text-sm text-slate">No CR rows to show.</p>
         ) : (
-          <table className="w-full min-w-[56rem] text-left text-sm">
-            <thead>
-              <tr className="border-b border-border/60 text-[11px] uppercase tracking-wide text-slate">
-                <th className="px-4 py-2.5 font-semibold">CR</th>
-                <th className="px-3 py-2.5 font-semibold">Client / Project</th>
-                <th className="px-3 py-2.5 font-semibold">Approval</th>
-                <th className="px-3 py-2.5 font-semibold">Status</th>
-                <th className="px-3 py-2.5 font-semibold tabular-nums">Age</th>
-                <th className="px-3 py-2.5 font-semibold tabular-nums">Hours</th>
-                {commercial ? (
-                  <>
-                    <th className="px-3 py-2.5 font-semibold tabular-nums">
-                      Value
-                    </th>
-                    <th className="px-3 py-2.5 font-semibold tabular-nums">
-                      Cost
-                    </th>
-                    <th className="px-3 py-2.5 font-semibold tabular-nums">
-                      Margin
-                    </th>
-                    <th className="px-3 py-2.5 font-semibold">Signal</th>
-                  </>
-                ) : null}
-              </tr>
-            </thead>
-            <tbody>
-              {report.tickets.map((row) => {
-                const signal = marginSignal(row);
-                return (
-                  <tr
-                    key={row.id}
-                    className="border-b border-border/40 last:border-b-0"
-                  >
-                    <td className="px-4 py-2.5">
-                      <Link
-                        href={`/tickets/${encodeURIComponent(row.reference)}`}
-                        className="font-semibold text-coral hover:underline"
-                      >
-                        {row.reference}
-                      </Link>
-                      {row.title ? (
-                        <p className="mt-0.5 max-w-[14rem] truncate text-xs text-slate">
-                          {row.title}
-                        </p>
-                      ) : null}
-                    </td>
-                    <td className="px-3 py-2.5 text-slate">
-                      <p className="text-ink">{row.clientName}</p>
-                      <p className="text-xs">{row.projectName}</p>
-                    </td>
-                    <td className="px-3 py-2.5">
-                      {approvalLabel(row.crApprovalStatus)}
-                    </td>
-                    <td className="px-3 py-2.5 capitalize text-slate">
-                      {row.ticketStatus.replace(/_/g, ' ')}
-                    </td>
-                    <td className="px-3 py-2.5 tabular-nums text-slate">
-                      {row.ageDays === 0 ? 'Today' : `${row.ageDays}d`}
-                    </td>
-                    <td className="px-3 py-2.5 tabular-nums text-ink">
-                      {formatHoursMinutes(row.approvedMinutes)}
-                    </td>
-                    {commercial ? (
-                      <>
-                        <td className="px-3 py-2.5 tabular-nums">
-                          {row.crValue != null
-                            ? formatMoney(
-                                row.crValue,
-                                row.crValueCurrency ?? currency,
-                              )
-                            : '—'}
+          <>
+            <table className="w-full min-w-[56rem] text-left text-sm">
+              <thead>
+                <tr className="border-b border-border/60 text-[11px] uppercase tracking-wide text-slate">
+                  <th className="w-10 px-2 py-2.5 font-semibold" aria-label="Expand" />
+                  <th className="px-4 py-2.5 font-semibold">CR</th>
+                  <th className="px-3 py-2.5 font-semibold">Client / Project</th>
+                  <th className="px-3 py-2.5 font-semibold">Approval</th>
+                  <th className="px-3 py-2.5 font-semibold">Status</th>
+                  <th className="px-3 py-2.5 font-semibold tabular-nums">Age</th>
+                  <th className="px-3 py-2.5 font-semibold tabular-nums">Hours</th>
+                  {commercial ? (
+                    <>
+                      <th className="px-3 py-2.5 font-semibold tabular-nums">
+                        Value
+                      </th>
+                      <th className="px-3 py-2.5 font-semibold tabular-nums">
+                        Cost
+                      </th>
+                      <th className="px-3 py-2.5 font-semibold tabular-nums">
+                        Margin
+                      </th>
+                      <th className="px-3 py-2.5 font-semibold">Signal</th>
+                    </>
+                  ) : null}
+                </tr>
+              </thead>
+              <tbody>
+                {pageRows.map((row) => {
+                  const signal = marginSignal(row);
+                  const open = expanded[row.id] ?? false;
+                  return (
+                    <Fragment key={row.id}>
+                      <tr className="border-b border-border/40">
+                        <td className="px-2 py-2.5">
+                          <ExpandToggle
+                            open={open}
+                            onToggle={() =>
+                              setExpanded((prev) => ({
+                                ...prev,
+                                [row.id]: !open,
+                              }))
+                            }
+                          />
                         </td>
-                        <td className="px-3 py-2.5 tabular-nums">
-                          {row.cost != null
-                            ? formatMoney(row.cost, currency)
-                            : '—'}
+                        <td className="px-4 py-2.5">
+                          <Link
+                            href={`/tickets/${encodeURIComponent(row.reference)}`}
+                            className="font-semibold text-coral hover:underline"
+                          >
+                            {row.reference}
+                          </Link>
+                          {row.title ? (
+                            <p className="mt-0.5 max-w-[14rem] truncate text-xs text-slate">
+                              {row.title}
+                            </p>
+                          ) : null}
                         </td>
-                        <td className="px-3 py-2.5 tabular-nums">
-                          {row.marginVsValue != null
-                            ? formatMoney(row.marginVsValue, currency)
-                            : '—'}
+                        <td className="px-3 py-2.5 text-slate">
+                          <p className="text-ink">{row.clientName}</p>
+                          <p className="text-xs">{row.projectName}</p>
                         </td>
-                        <td
-                          className={`px-3 py-2.5 text-xs font-medium ${signal.className}`}
-                        >
-                          {signal.text}
+                        <td className="px-3 py-2.5">
+                          {approvalLabel(row.crApprovalStatus)}
                         </td>
-                      </>
-                    ) : null}
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+                        <td className="px-3 py-2.5 capitalize text-slate">
+                          {row.ticketStatus.replace(/_/g, ' ')}
+                        </td>
+                        <td className="px-3 py-2.5 tabular-nums text-slate">
+                          {row.ageDays === 0 ? 'Today' : `${row.ageDays}d`}
+                        </td>
+                        <td className="px-3 py-2.5 tabular-nums text-ink">
+                          {formatHoursMinutes(row.approvedMinutes)}
+                        </td>
+                        {commercial ? (
+                          <>
+                            <td className="px-3 py-2.5 whitespace-nowrap tabular-nums">
+                              {row.crValue != null
+                                ? formatMoney(
+                                    row.crValue,
+                                    row.crValueCurrency ?? currency,
+                                  )
+                                : '—'}
+                            </td>
+                            <td className="px-3 py-2.5 whitespace-nowrap tabular-nums">
+                              {row.cost != null
+                                ? formatMoney(row.cost, currency)
+                                : '—'}
+                            </td>
+                            <td className="px-3 py-2.5 whitespace-nowrap tabular-nums">
+                              {row.marginVsValue != null
+                                ? formatMoney(row.marginVsValue, currency)
+                                : '—'}
+                            </td>
+                            <td
+                              className={`px-3 py-2.5 text-xs font-medium ${signal.className}`}
+                            >
+                              {signal.text}
+                            </td>
+                          </>
+                        ) : null}
+                      </tr>
+                      <ExpandDetailRow colSpan={colSpan} open={open}>
+                        <CrDetailPanel
+                          ticketId={row.id}
+                          dateFrom={report.dateFrom}
+                          dateTo={report.dateTo}
+                        />
+                      </ExpandDetailRow>
+                    </Fragment>
+                  );
+                })}
+              </tbody>
+            </table>
+            <div className="px-4 pb-4">
+              <Pagination
+                page={page}
+                totalPages={totalPages}
+                total={total}
+                pageSize={pageSize}
+                onPageChange={setPage}
+              />
+            </div>
+          </>
         )}
       </div>
     </div>

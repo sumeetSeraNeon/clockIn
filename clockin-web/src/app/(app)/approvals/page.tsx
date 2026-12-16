@@ -1,8 +1,13 @@
 'use client';
 
 import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
+import { SliceDetailPanel } from '@/components/approvals/SliceDetailPanel';
 import { ConfirmDialog } from '@/components/common/ConfirmDialog';
 import { EmptyState } from '@/components/common/EmptyState';
+import {
+  ExpandDetailRow,
+  ExpandToggle,
+} from '@/components/common/ExpandableRow';
 import { PageHeader } from '@/components/common/PageHeader';
 import { Pagination } from '@/components/common/Pagination';
 import { SearchField } from '@/components/common/SearchField';
@@ -210,6 +215,7 @@ export default function ApprovalsPage() {
   const [pendingProjectId, setPendingProjectId] = useState('all');
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const [logExpanded, setLogExpanded] = useState<Record<string, boolean>>({});
   const [pendingQuery, setPendingQuery] = useState('');
   const [logQuery, setLogQuery] = useState('');
   const debouncedPendingQ = useDebouncedValue(pendingQuery.trim());
@@ -1211,13 +1217,15 @@ export default function ApprovalsPage() {
                 {hasLogSearch ? ' matching search' : ''}
               </p>
               <div className="overflow-x-auto border-t border-border/50">
-                <table className="w-full min-w-[920px] border-collapse text-left text-sm">
+                <table className="w-full min-w-[1040px] border-collapse text-left text-sm">
                   <thead>
                     <tr className="border-b border-navy/15">
+                      <th className={cn(TH, 'w-10')} aria-label="Expand" />
                       <th className={TH}>Requester</th>
+                      <th className={TH}>Client</th>
+                      <th className={TH}>Project</th>
                       <th className={TH}>Approver</th>
                       <th className={TH}>Period</th>
-                      <th className={TH}>Project</th>
                       <th className={cn(TH, 'text-right')}>Hours</th>
                       <th className={TH}>Status</th>
                       <th className={TH}>Submitted</th>
@@ -1225,62 +1233,86 @@ export default function ApprovalsPage() {
                     </tr>
                   </thead>
                   <tbody>
-                    {logItems.map((row) => (
-                      <tr
-                        key={row.sliceId}
-                        className="border-b border-navy/10"
-                      >
-                        <td className={TD}>
-                          <p className="font-medium text-navy">
-                            {row.requesterName}
-                          </p>
-                          <p className="text-xs text-slate">
-                            {row.requesterEmail}
-                          </p>
-                        </td>
-                        <td className={cn(TD, 'text-navy')}>
-                          {row.approverName || '—'}
-                        </td>
-                        <td className={cn(TD, 'text-slate')}>
-                          {formatRange(row.periodStart, row.periodEnd)}
-                        </td>
-                        <td className={cn(TD, 'text-navy')}>
-                          {row.projectName}
-                        </td>
-                        <td
-                          className={cn(
-                            TD,
-                            'text-right tabular-nums text-navy',
-                          )}
-                        >
-                          {formatHoursMinutes(row.durationMinutes)}
-                        </td>
-                        <td className={TD}>
-                          <span
-                            className={cn(
-                              row.status === 'approved'
-                                ? 'text-navy'
-                                : row.status === 'rejected'
-                                  ? 'text-danger'
-                                  : 'text-slate',
-                            )}
-                          >
-                            {statusLabel(row.status)}
-                          </span>
-                          {row.status === 'rejected' && row.reason ? (
-                            <p className="mt-0.5 max-w-[12rem] truncate text-xs text-slate">
-                              {row.reason}
-                            </p>
-                          ) : null}
-                        </td>
-                        <td className={cn(TD, 'text-slate')}>
-                          {formatDateTime(row.submittedAt)}
-                        </td>
-                        <td className={cn(TD, 'text-slate')}>
-                          {formatDateTime(row.decidedAt)}
-                        </td>
-                      </tr>
-                    ))}
+                    {logItems.map((row) => {
+                      const open = logExpanded[row.sliceId] ?? false;
+                      return (
+                        <Fragment key={row.sliceId}>
+                          <tr className="border-b border-navy/10">
+                            <td className={cn(TD, 'w-10 pr-0')}>
+                              <ExpandToggle
+                                open={open}
+                                onToggle={() =>
+                                  setLogExpanded((prev) => ({
+                                    ...prev,
+                                    [row.sliceId]: !open,
+                                  }))
+                                }
+                              />
+                            </td>
+                            <td className={TD}>
+                              <p className="font-medium text-navy">
+                                {row.requesterName}
+                              </p>
+                              <p className="text-xs text-slate">
+                                {row.requesterEmail}
+                              </p>
+                            </td>
+                            <td className={cn(TD, 'text-slate')}>
+                              {row.clientName || '—'}
+                            </td>
+                            <td className={cn(TD, 'text-navy')}>
+                              {row.projectName}
+                            </td>
+                            <td className={cn(TD, 'text-navy')}>
+                              {row.approverName || '—'}
+                            </td>
+                            <td className={cn(TD, 'text-slate')}>
+                              {formatRange(row.periodStart, row.periodEnd)}
+                            </td>
+                            <td
+                              className={cn(
+                                TD,
+                                'text-right tabular-nums text-navy',
+                              )}
+                            >
+                              {formatHoursMinutes(row.durationMinutes)}
+                            </td>
+                            <td className={TD}>
+                              <span
+                                className={cn(
+                                  row.status === 'approved'
+                                    ? 'text-navy'
+                                    : row.status === 'rejected'
+                                      ? 'text-danger'
+                                      : 'text-slate',
+                                )}
+                              >
+                                {statusLabel(row.status)}
+                              </span>
+                              {row.reason ? (
+                                <p
+                                  className="mt-0.5 max-w-[14rem] text-xs text-slate"
+                                  title={row.reason}
+                                >
+                                  {row.reason}
+                                </p>
+                              ) : null}
+                            </td>
+                            <td className={cn(TD, 'text-slate')}>
+                              {formatDateTime(row.submittedAt)}
+                            </td>
+                            <td className={cn(TD, 'text-slate')}>
+                              {formatDateTime(row.decidedAt)}
+                            </td>
+                          </tr>
+                          <ExpandDetailRow colSpan={10} open={open}>
+                            <SliceDetailPanel
+                              detailPath={`/timesheets/approvals-log/${row.sliceId}`}
+                            />
+                          </ExpandDetailRow>
+                        </Fragment>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
